@@ -7,6 +7,16 @@
 
 // ---------- MONO (stroke, currentColor) ----------
 const M = {
+  // mũi tên shortcut (overlay góc dưới trái, đúng Windows)
+  scArrow: '<path d="M6 18V7.5h10.5" stroke-width="2.6"/><path d="M12.5 3.6 17 7.9l-4.6 4.2" stroke-width="2.6"/>',
+  // ── công cụ Paint: hình đúng nghĩa để nhìn là biết nút nào ──
+  ptBrush: '<path d="M15.5 4.8a2.4 2.4 0 0 1 3.4 3.4l-7.6 7.6-4.2.8.8-4.2z"/><path d="M6.5 15.5c-1.6.5-2 2.2-2 4 1.8 0 3.5-.4 4-2"/>',
+  ptEraser: '<path d="M8.5 19.5H19"/><path d="M15.2 4.9 4.9 15.2a1.8 1.8 0 0 0 0 2.6l1.8 1.8a1.8 1.8 0 0 0 2.6 0L19.6 9.3a1.8 1.8 0 0 0 0-2.6l-1.8-1.8a1.8 1.8 0 0 0-2.6 0z"/><path d="M10.5 9.6l4.9 4.9"/>',
+  ptFill: '<path d="M11 3.5 4.6 9.9a1.6 1.6 0 0 0 0 2.3l5.2 5.2a1.6 1.6 0 0 0 2.3 0l6.4-6.4z"/><path d="M4 12.2h15.5"/><path d="M20.5 15c1.1 1.6 1.6 2.7 1.6 3.4a1.6 1.6 0 1 1-3.2 0c0-.7.5-1.8 1.6-3.4z"/>',
+  ptLine: '<path d="M4.5 19.5 19.5 4.5"/><circle cx="4.5" cy="19.5" r="1.6"/><circle cx="19.5" cy="4.5" r="1.6"/>',
+  ptRect: '<rect x="4" y="6" width="16" height="12" rx="1.4"/>',
+  ptEllipse: '<ellipse cx="12" cy="12" rx="8" ry="6"/>',
+  ptText: '<path d="M5 6.5V4.8h14v1.7"/><path d="M12 4.8v14.4"/><path d="M9 19.2h6"/>',
   cut: '<circle cx="6" cy="6.5" r="2.4"/><circle cx="6" cy="17.5" r="2.4"/><path d="M8.1 8 20 18.5M8.1 16 20 5.5"/>',
   copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.3a2 2 0 0 0-2-2H6.3a2 2 0 0 0-2 2v7.2a2 2 0 0 0 2 2h2.2"/>',
   paste: '<rect x="5" y="4.5" width="14" height="16.5" rx="2"/><path d="M9.2 4.5a2.8 2.8 0 0 1 5.6 0"/><path d="M9 11h6M9 15h6"/>',
@@ -121,12 +131,17 @@ const C = {
     <circle cx="24" cy="33" r="8.5" fill="#0078d4" opacity=".9"/><circle cx="15" cy="24" r="8.5" fill="#10893e" opacity=".9"/>
     <circle cx="24" cy="24" r="6" fill="#fff"/>`,
   settings: `<g fill="#93a0af"><path d="M21.5 4h5l1 5.2 4 1.6 4.4-3 3.5 3.5-3 4.4 1.7 4 5.1 1v5l-5.1 1-1.7 4 3 4.4-3.5 3.5-4.4-3-4 1.7-1 5.1h-5l-1-5.1-4-1.7-4.4 3-3.5-3.5 3-4.4-1.6-4L4 26.5v-5l5.2-1 1.6-4-3-4.4 3.5-3.5 4.4 3 4-1.6 1-5.2z"/></g><circle cx="24" cy="24" r="7.5" fill="#dfe4ea"/>`,
+  snip: `<rect x="6" y="10" width="36" height="28" rx="5" fill="url(#gsn)"/>
+    <rect x="12" y="16" width="24" height="16" rx="2.5" fill="#fff" opacity=".92"/>
+    <path d="M16 6.5 24 20M32 6.5 24 20" stroke="#5a3ea8" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+    <circle cx="15" cy="5.5" r="2.6" fill="#7a5bd0"/><circle cx="33" cy="5.5" r="2.6" fill="#7a5bd0"/>
+    <defs><linearGradient id="gsn" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9b7ce0"/><stop offset="1" stop-color="#6d4bbd"/></linearGradient></defs>`,
   taskmgr: `<rect x="5" y="7" width="38" height="34" rx="6" fill="url(#gtm)"/>
     <path d="M11 30l7-9 6 5 8-11 5 5" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
     <defs><linearGradient id="gtm" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3b8de0"/><stop offset="1" stop-color="#1e63b8"/></linearGradient></defs>`,
-  fileTxt: `<path d="M11 4h18l8 8v30a2.5 2.5 0 0 1-2.5 2.5h-23A2.5 2.5 0 0 1 9 42V6.5A2.5 2.5 0 0 1 11.5 4z" fill="#fff" stroke="#c9d1da"/>
-    <path d="M29 4v8h8" fill="#e8edf3" stroke="#c9d1da"/>
-    <path d="M14.5 20h19M14.5 25.5h19M14.5 31h19M14.5 36.5h12" stroke="#7ba8d0" stroke-width="2" stroke-linecap="round"/>`,
+  fileTxt: `<path d="M11 4h18l8 8v30a2.5 2.5 0 0 1-2.5 2.5h-23A2.5 2.5 0 0 1 9 42V6.5A2.5 2.5 0 0 1 11.5 4z" fill="#fff" stroke="#9aa9bb" stroke-width="1.6"/>
+    <path d="M29 4v8h8" fill="#dbe4ee" stroke="#9aa9bb" stroke-width="1.6"/>
+    <path d="M14.5 21h19M14.5 27h19M14.5 33h19M14.5 39h12" stroke="#4a86c5" stroke-width="2.8" stroke-linecap="round"/>`,
   fileImg: `<path d="M11 4h18l8 8v30a2.5 2.5 0 0 1-2.5 2.5h-23A2.5 2.5 0 0 1 9 42V6.5A2.5 2.5 0 0 1 11.5 4z" fill="#fff" stroke="#c9d1da"/>
     <path d="M29 4v8h8" fill="#e8edf3" stroke="#c9d1da"/>
     <rect x="13.5" y="19" width="21" height="17" rx="2" fill="#d9ecff"/>
@@ -134,6 +149,31 @@ const C = {
   fileCode: `<path d="M11 4h18l8 8v30a2.5 2.5 0 0 1-2.5 2.5h-23A2.5 2.5 0 0 1 9 42V6.5A2.5 2.5 0 0 1 11.5 4z" fill="#fff" stroke="#c9d1da"/>
     <path d="M29 4v8h8" fill="#e8edf3" stroke="#c9d1da"/>
     <path d="M18 22l-5.5 6 5.5 6M30 22l5.5 6-5.5 6M26 20l-4 16" stroke="#3f8cd6" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`,
+  filePdf: `<path d="M11 4h18l8 8v30a2.5 2.5 0 0 1-2.5 2.5h-23A2.5 2.5 0 0 1 9 42V6.5A2.5 2.5 0 0 1 11.5 4z" fill="#fff" stroke="#c9d1da"/>
+    <path d="M29 4v8h8" fill="#e8edf3" stroke="#c9d1da"/>
+    <path d="M6 30h22a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2z" fill="#d13438"/><text x="17" y="39.4" font-family="Segoe UI,Arial,sans-serif" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle" letter-spacing="-.3">PDF</text>`,
+  fileZip: `<path d="M7 12.5A2.5 2.5 0 0 1 9.5 10h9l3.4 3.6H38a2.5 2.5 0 0 1 2.5 2.5v20A2.5 2.5 0 0 1 38 38.6H9.5A2.5 2.5 0 0 1 7 36.1z" fill="url(#gzipf)" stroke="#c99a2e" stroke-width="1.1"/><rect x="21" y="10" width="6" height="21" rx="1" fill="#fff" stroke="#c99a2e" stroke-width="1"/><path d="M22.6 14h2.8M22.6 18h2.8M22.6 22h2.8M22.6 26h2.8" stroke="#c99a2e" stroke-width="1.7" stroke-linecap="round"/><defs><linearGradient id="gzipf" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffd77a"/><stop offset="1" stop-color="#f2b53d"/></linearGradient></defs>`,
+  fileExe: `<rect x="6" y="8" width="36" height="32" rx="3.5" fill="url(#gexe)" stroke="#3a6ea5"/><rect x="6" y="8" width="36" height="7" rx="3.5" fill="#3a6ea5"/><circle cx="10.5" cy="11.5" r="1.2" fill="#fff" opacity=".9"/><circle cx="14.5" cy="11.5" r="1.2" fill="#fff" opacity=".7"/><path d="M17 21.5 24 26l7-4.5M17 21.5V30l7 4.5V26M31 21.5V30l-7 4.5" fill="none" stroke="#fff" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/><defs><linearGradient id="gexe" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6fa8dc"/><stop offset="1" stop-color="#4a86c5"/></linearGradient></defs>`,
+  fileDll: `<path d="M11 4h18l8 8v30a2.5 2.5 0 0 1-2.5 2.5h-23A2.5 2.5 0 0 1 9 42V6.5A2.5 2.5 0 0 1 11.5 4z" fill="#fff" stroke="#c9d1da"/>
+    <path d="M29 4v8h8" fill="#e8edf3" stroke="#c9d1da"/>
+    <path d="M24 20.5a5 5 0 1 0 0 10 5 5 0 0 0 0-10zm0 3.2a1.8 1.8 0 1 1 0 3.6 1.8 1.8 0 0 1 0-3.6z" fill="#8a95a3"/><path d="M24 17.5v3M24 30.5v3M17.6 21.8l2.6 1.5M27.8 27.7l2.6 1.5M17.6 29.2l2.6-1.5M27.8 23.3l2.6-1.5" stroke="#8a95a3" stroke-width="2.2" stroke-linecap="round"/>
+    <path d="M6 30h22a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2z" fill="#7a8794"/><text x="17" y="39.4" font-family="Segoe UI,Arial,sans-serif" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle" letter-spacing="-.3">DLL</text>`,
+  fileAudio: `<path d="M11 4h18l8 8v30a2.5 2.5 0 0 1-2.5 2.5h-23A2.5 2.5 0 0 1 9 42V6.5A2.5 2.5 0 0 1 11.5 4z" fill="#fff" stroke="#c9d1da"/>
+    <path d="M29 4v8h8" fill="#e8edf3" stroke="#c9d1da"/>
+    <path d="M21 33.2V21.4l11-2.3v11.6" fill="none" stroke="#8557d3" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/><circle cx="18.6" cy="33.6" r="3" fill="#8557d3"/><circle cx="29.6" cy="31.3" r="3" fill="#8557d3"/>`,
+  fileVideo: `<path d="M11 4h18l8 8v30a2.5 2.5 0 0 1-2.5 2.5h-23A2.5 2.5 0 0 1 9 42V6.5A2.5 2.5 0 0 1 11.5 4z" fill="#fff" stroke="#c9d1da"/>
+    <path d="M29 4v8h8" fill="#e8edf3" stroke="#c9d1da"/>
+    <rect x="13" y="20" width="21" height="15" rx="2" fill="#2b7cd3"/><path d="M20.5 24.5 28 27.5l-7.5 3z" fill="#fff"/><path d="M13 24h3M13 28h3M13 32h3M31 24h3M31 28h3M31 32h3" stroke="#fff" stroke-width="1.5" opacity=".55" stroke-linecap="round"/>`,
+  fileHtml: `<path d="M11 4h18l8 8v30a2.5 2.5 0 0 1-2.5 2.5h-23A2.5 2.5 0 0 1 9 42V6.5A2.5 2.5 0 0 1 11.5 4z" fill="#fff" stroke="#c9d1da"/>
+    <path d="M29 4v8h8" fill="#e8edf3" stroke="#c9d1da"/>
+    <path d="M18 21l-5 6 5 6M30 21l5 6-5 6" fill="none" stroke="#e2603c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M6 30h22a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2z" fill="#e2603c"/><text x="17" y="39.4" font-family="Segoe UI,Arial,sans-serif" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle" letter-spacing="-.3">HTM</text>`,
+  fileCss: `<path d="M11 4h18l8 8v30a2.5 2.5 0 0 1-2.5 2.5h-23A2.5 2.5 0 0 1 9 42V6.5A2.5 2.5 0 0 1 11.5 4z" fill="#fff" stroke="#c9d1da"/>
+    <path d="M29 4v8h8" fill="#e8edf3" stroke="#c9d1da"/>
+    <path d="M6 30h22a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2z" fill="#2f6fd0"/><text x="17" y="39.4" font-family="Segoe UI,Arial,sans-serif" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle" letter-spacing="-.3">CSS</text>`,
+  fileJson: `<path d="M11 4h18l8 8v30a2.5 2.5 0 0 1-2.5 2.5h-23A2.5 2.5 0 0 1 9 42V6.5A2.5 2.5 0 0 1 11.5 4z" fill="#fff" stroke="#c9d1da"/>
+    <path d="M29 4v8h8" fill="#e8edf3" stroke="#c9d1da"/>
+    <path d="M20 20.5c-3 0-3.5 2-3.5 3.8s.5 3.2-2 3.7c2.5.5 2 1.9 2 3.7s.5 3.8 3.5 3.8M28 20.5c3 0 3.5 2 3.5 3.8s-.5 3.2 2 3.7c-2.5.5-2 1.9-2 3.7s-.5 3.8-3.5 3.8" fill="none" stroke="#c9a227" stroke-width="2.1" stroke-linecap="round"/>`,
   thispc: `<rect x="5" y="8" width="38" height="26" rx="3.5" fill="url(#gpc)" stroke="#54606e"/>
     <rect x="8" y="11" width="32" height="20" rx="1.5" fill="#2f6fdb"/>
     <path d="M18 40h12M24 34v6" stroke="#8a95a3" stroke-width="3" stroke-linecap="round"/>
@@ -159,17 +199,47 @@ export function fi(name, size = 16, cls = '') {
   return `<svg class="fic ${cls}" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 }
 // color icon → svg string
+// BUG ĐÃ SỬA (đo được): mỗi icon màu nhúng <defs><linearGradient id="gvs">… với ID CỐ ĐỊNH.
+// Cùng một icon được vẽ ở nhiều nơi (taskbar · title bar · Start · preview clone · Alt+Tab)
+// ⇒ tài liệu có 4-6 phần tử TRÙNG ID. Trình duyệt chỉ phân giải `url(#gvs)` về phần tử ĐẦU TIÊN;
+// khi bản sao đó bị gỡ (đóng cửa sổ, tắt preview) thì mọi icon còn lại trỏ vào ID không còn
+// tồn tại ⇒ logo VS Code biến mất, Task Manager mất gradient thành khối đen.
+// Sửa tận gốc: mỗi lần render cấp một hậu tố ID DUY NHẤT cho toàn bộ def + tham chiếu url(#…).
+let _gradSeq = 0;
 export function fc(name, size = 32, cls = '') {
   const body = C[name];
   if (!body) return '';
-  return `<svg class="fic ${cls}" viewBox="0 0 48 48" width="${size}" height="${size}" aria-hidden="true">${body}</svg>`;
+  let out = body;
+  if (out.includes('url(#')) {
+    const uid = 'i' + (++_gradSeq).toString(36);
+    // đổi TÊN trong id="…" và mọi url(#…) khớp — chỉ trong chuỗi của chính icon này
+    out = out.replace(/id="([\w-]+)"/g, (m, id) => `id="${id}-${uid}"`)
+             .replace(/url\(#([\w-]+)\)/g, (m, id) => `url(#${id}-${uid})`);
+  }
+  return `<svg class="fic ${cls}" viewBox="0 0 48 48" width="${size}" height="${size}" aria-hidden="true">${out}</svg>`;
 }
 // file icon theo đuôi tên
 export function ffile(name, size = 20) {
   const n = (name || '').toLowerCase();
-  if (/\.(png|jpg|jpeg|gif|bmp|webp)$/.test(n)) return fc('fileImg', size);
-  if (/\.(js|ts|jsx|tsx|py|html|css|json|c|cpp|h|java|rs|go|php|sql|xml|yaml|yml|md|sh)$/.test(n)) return fc('fileCode', size);
-  return fc('fileTxt', size);
+  const ext = n.includes('.') ? n.slice(n.lastIndexOf('.') + 1) : '';
+  switch (ext) {
+    case 'zip': case 'rar': case '7z': case 'tar': case 'gz': return fc('fileZip', size);
+    case 'pdf': case 'xps': return fc('filePdf', size);
+    case 'exe': case 'msi': case 'bat': case 'cmd': return fc('fileExe', size);
+    case 'dll': case 'sys': case 'ini': case 'dat': case 'log': return fc('fileDll', size);
+    case 'mp3': case 'wav': case 'flac': case 'm4a': case 'ogg': return fc('fileAudio', size);
+    case 'mp4': case 'mkv': case 'avi': case 'mov': case 'wmv': return fc('fileVideo', size);
+    case 'html': case 'htm': return fc('fileHtml', size);
+    case 'css': return fc('fileCss', size);
+    case 'json': return fc('fileJson', size);
+    case 'png': case 'jpg': case 'jpeg': case 'gif': case 'bmp': case 'webp': case 'svg': case 'ico':
+      return fc('fileImg', size);
+    case 'js': case 'ts': case 'jsx': case 'tsx': case 'py': case 'c': case 'cpp': case 'cc': case 'h':
+    case 'hpp': case 'java': case 'rs': case 'go': case 'php': case 'sql': case 'xml': case 'yaml':
+    case 'yml': case 'md': case 'sh': case 'ps1':
+      return fc('fileCode', size);
+    default: return fc('fileTxt', size);
+  }
 }
 export const MONO_NAMES = Object.keys(M);
 export const COLOR_NAMES = Object.keys(C);

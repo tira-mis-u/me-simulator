@@ -2147,3 +2147,2631 @@ hiển thị/persist. Ghi rõ ranh giới trong invariant.
   Time & language đầy đủ cần phiên Settings mở registry ADR-12); clockAdvance là offset
   hiển thị cho test, không time-travel timers (by design, invariant 5).
 - OUT-OF-SCOPE: không phát hiện bug mới thuộc subsystem khác.
+
+## ADR-31 — Input Service (phiên này)
+
+**Phase 1 — bảng bug (đo runtime, chi tiết + proof: `docs/INPUT-SERVICE-AUDIT.md`).**
+Census listener toàn cục (hook `addEventListener` trước khi module chạy): **22 listener,
+12 trong đó là keydown** rải trên 5 file, không bảng shortcut, không priority, không owner —
+thắng thua quyết định bởi thứ tự đăng ký module + capture/bubble.
+
+| # | Bug | Runtime proof | Root cause | Severity |
+|---|-----|--------------|-----------|----------|
+| 1 | Shortcut xuyên LOCK SCREEN (Ctrl+Esc mở Start, Win+V mở clipboard, Ctrl+A chọn icon, type-select chạy sau lưng màn khóa) | `LOCK__ctrl_esc_opened_start=true`, `LOCK__ctrl_a_selected_desktop=5` | powerLock chỉ nuốt phím ĐẦU TIÊN để hiện login pane; không có input owner | Critical |
+| 2 | Shortcut xuyên MODAL DIALOG (Ctrl+Esc/Ctrl+A/Win+V chạy khi dialog xóa đang mở) | `MODAL__ctrl_esc_opened_start=true`, `MODAL__ctrl_a_selected_desktop=6`, `modal_still_open=true` | w11Dialog không giữ input, chỉ gắn 1 listener Esc rời | Critical |
+| 3 | Shortcut xuyên CONTEXT MENU (Ctrl+Esc mở Start khi menu đang mở) | `CTX__ctrl_esc_opened_start=true` + menu vẫn sống | Handler Ctrl+Esc đăng ký **capture** nên chạy TRƯỚC menu → stopPropagation của menu vô nghĩa | High |
+| 4 | Ctrl+A/Delete/F2/type-select của DESKTOP chạy khi cửa sổ app đang focus | truth table 6 app: files/notepad/edge/settings leak desktop=5 | Guard bằng `e.target.closest('.app-window')` nhưng cửa sổ KHÔNG nhận focus DOM → target luôn BODY | Critical |
+| 5 | Explorer view Home/This PC: không phím nào chạy | Home `{tabIndex:-1,onkeydown:false}` vs Documents `{tabIndex:0,onkeydown:true}` | `renderFiles()` return sớm ở nhánh Home (:5632)/This PC (:5665) trước dòng gắn handler (:5878) | High |
+| 6 | Start menu mở, gõ chữ vẫn type-select icon nền | `START__ctrl_a_leaked_to_desktop=6` | deskKeyHandler không biết popup nào đang mở | High |
+| 7 | Alt+Tab CHẾT khi con trỏ trong textbox | `ALTTAB_from_textarea=false` | `input.onkeydown` của Terminal `stopPropagation()` vô điều kiện | High |
+| 8 | Win+V / Win+L chết trong textbox (Windows: shortcut hệ thống luôn chạy) | `WINV_in_terminal=false`, `WINL_in_terminal=false` | Cùng #7 — app nuốt shortcut cấp hệ thống | High |
+| 9 | Alt+Tab sai MRU: đang ở Explorer (vừa dùng Edge) → nhảy Terminal | cards `[Explorer,>Terminal,Edge]`, `landed=[terminal]` | `openAltTab` dùng thứ tự TẠO cửa sổ, không có MRU stack | Medium |
+| 10 | Switcher Alt+Tab kẹt khi window blur (keyup Alt không tới) | `BUG__alttab_stuck_after_blur=true` | Không guard blur/visibilitychange (lỗi fpscontroller đã fix cho WASD, shell thì chưa) | Medium |
+| 11 | Rò rỉ listener: dialog đóng bằng NÚT để lại keydown vĩnh viễn | 4 dialog: listener 12 → 16 | `esc0` chỉ `removeEventListener` trong nhánh `key==='Escape'` | Medium |
+| 12 | Esc khi cửa sổ đang focus ĐĂNG XUẤT cả phiên | `session_after_ESC=false`, cửa sổ vẫn còn | `app.js:1779` nghe Esc toàn cục; shell chỉ chặn khi có popup | High |
+| 13 | F3/F4/F5/F10 debug 3D chạy đè lên Windows | `debug_overlay_after_F3="block"` | debug.js/app.js listener không guard `desktop.isOpen()` | Medium |
+| 14 | Kéo cửa sổ không nhả khi mất `pointerup` → dính chuột vĩnh viễn | `{mid:{x:113},after:{x:513}}`; `pointercancel=0` trong toàn file | Drag dùng window pointermove/up, không setPointerCapture/pointercancel (9+8 chỗ cùng pattern) | Medium |
+| 15 | Phím giữ từ 3D kẹt `true` sau khi vào Windows | `game_key_still_held_after_desktop_opened=["KeyW"]` | `open()` không release pressed keys | Low |
+| 16 | KHÔNG có Win shortcut nào tồn tại ngoài Win+L/V/Arrow (Win đơn, Win+E/R/I/S/D/M/N/A/Tab/X, Ctrl+Shift+Esc, Alt+Space, Shift+F10) | toàn bộ `BOUND__*=false` | Không có shortcut registry | High |
+| 17 | Ctrl+Alt+X đụng Win+X — AltGr (layout EU) gõ ký tự sẽ KHÓA MÁY | `CTRL+ALT+V_clipboard=true`, `CTRL+ALT+L_lock=true` | `winKey = metaKey \|\| (ctrlKey && altKey)` không loại AltGr, không bảng phát hiện đụng độ | Medium |
+| 18 | Click cửa sổ không trao focus bàn phím (`activeElement` vẫn BODY) | `active_after_clicking_window_content="BODY."` | `.app-window` không tabindex; `focusWin()` chỉ đổi z-index | High (nguồn của #4) |
+| ✔ | ĐÚNG, không đụng: rubber-band · kéo icon · dblclick vs 2 click · right-click ctx · wheel không zoom 3D · WASD bị chặn khi desktop mở · edge-snap · menu arrow-nav · phím nội bộ Terminal/Calc/Notepad/Edge · 0 pageerror | — | — | OK |
+
+**Root cause chung:** 18 bug quy về MỘT khiếm khuyết: (a) không có owner — lock/modal/menu
+chỉ là DOM element; (b) HAI sự thật focus (`focusedWinId` của WM vs `document.activeElement`)
+không đồng bộ; (c) routing bằng thứ tự đăng ký; (d) guard bằng `e.target.closest()` — sai
+nguyên tắc vì target là nơi CHUỘT chạm, không phải nơi BÀN PHÍM thuộc về; (e) app
+`stopPropagation` vô điều kiện nuốt shortcut hệ thống.
+
+**Decision.**
+- **inputState = source of truth DUY NHẤT** (module-level desktop.js, không persist — input
+  là trạng thái phiên, Windows cũng không lưu phím đang giữ qua reboot):
+  `{ focusOwner, captureOwner, keyboardLayout, pressedKeys:Set, modifierState:{ctrl,alt,shift,meta} }`.
+  - `focusOwner` = `{kind:'desktop'|'window'|'popup'|'menu'|'modal'|'lock', id}` — MỘT owner tại một thời điểm.
+  - `captureOwner` = `{kind:'drag'|'resize'|'marquee'|'menu', id, onMove, onUp, onCancel}` — pointer capture độc quyền.
+  - `keyboardLayout` = `{altGr:boolean}` — phát hiện AltGr để tách khỏi Ctrl+Alt (bug 17).
+- **API duy nhất**: `inputGet()` · `inputSet(patch)` · `inputSubscribe(fn)` · `inputDispatch(e)` ·
+  `inputCapture(owner)` · `inputRelease(token)` · `shortcutRegister(spec)` · `shortcutDispatch(e)`.
+  Không subsystem nào tự `addEventListener('keydown')` toàn cục nữa — **1 listener keydown
+  toàn cục duy nhất** cho shell (`inputDispatch`), thay 6 listener rời trong desktop.js.
+- **Shortcut routing có priority CỨNG, không duplicate**:
+  `lock(60) → modal(50) → menu(40) → popup(35) → window(30) → desktop(20) → shell(10)`.
+  `inputDispatch` duyệt scope từ cao xuống thấp; scope cao **chặn hẳn** scope thấp trừ khi
+  shortcut khai báo `system:true` (Win+L, Win+V, Alt+Tab, Ctrl+Esc… — đúng Windows: shortcut
+  hệ thống chạy cả trong textbox, nhưng KHÔNG chạy sau lưng lock screen).
+- **Focus hợp nhất**: `focusWin()` gọi `inputSetFocus({kind:'window',id})` **và** `el.focus()`
+  (thêm `tabindex="-1"` cho `.app-window`) → `focusedWinId` và `document.activeElement`
+  thành MỘT sự thật. Desktop handler chỉ chạy khi `focusOwner.kind==='desktop'`.
+- **Textbox rule** (Windows thật): phím ký tự + Ctrl+C/V/X/A/Z thuộc về textbox; shortcut
+  `system:true` vẫn xuyên qua. Thay `stopPropagation()` vô điều kiện bằng cửa dispatch chung.
+- **pressedKeys/modifierState**: cập nhật ở keydown/keyup + **release toàn bộ** tại blur /
+  visibilitychange / lock / power-off (fix bug 10, 15) — đúng pattern fpscontroller đã dùng cho WASD.
+- **inputCapture/inputRelease**: pointer capture độc quyền cho drag/resize/marquee; tự
+  `onCancel` khi `pointercancel`/blur (fix bug 14). Giữ nguyên hành vi drag hiện có.
+
+**Alternatives rejected.** (a) Tách `input.js` riêng — desktop.js là module đóng, mọi state
+(`windows`, `startOpen`, `ctxRoot`, `lockEl`…) là module-scope; tách file phải export
+~40 biến nội bộ, phá đóng gói của 30 ADR trước. Service đặt **đầu desktop.js** (trước mọi
+consumer, tránh TDZ như bài học ADR-30). (b) Dùng DOM capture-phase làm priority — chính là
+kiến trúc hiện tại đang hỏng (bug 3): thứ tự đăng ký ≠ ngữ nghĩa ưu tiên. (c) Ép mọi phím
+qua service kể cả phím nội bộ app (Notepad gõ chữ) — không cần và rủi ro; service chỉ sở hữu
+**routing shortcut + focus/capture**, phím ký tự vẫn để DOM xử lý tự nhiên. (d) Bỏ fallback
+Ctrl+Alt — browser thật nuốt Meta trong nhiều môi trường; giữ fallback nhưng **loại AltGr**
+(`e.getModifierState('AltGraph')`) và cấm đăng ký trùng qua registry.
+
+**Invariants.**
+1. `inputDispatch` là cửa DUY NHẤT phân phối shortcut; 0 listener keydown toàn cục mới ngoài service.
+2. Một thời điểm: đúng MỘT `focusOwner`; scope ưu tiên cao chặn scope thấp, không duplicate routing.
+3. `focusedWinId` ⇔ `inputState.focusOwner` ⇔ `document.activeElement` luôn nhất quán khi owner là window.
+4. Shortcut `system:true` xuyên textbox/app, nhưng KHÔNG xuyên lock screen.
+5. `pressedKeys`/`modifierState` phải rỗng sau blur/visibilitychange/lock/power-off.
+6. `inputCapture` độc quyền: capture thứ hai bị từ chối cho tới khi `inputRelease`.
+7. UI không đổi: không thêm/bớt/di chuyển DOM, không đổi CSS, không đổi hành vi ngoài bug fix.
+
+## Subsystem 31 — Input Service (ADR-31): **FROZEN** ✔
+- Verify suite `tests/tests-verify-input.mjs`: **120/120 PASS, 0 pageerror** (2 lần chạy liên
+  tiếp cùng kết quả). Bao phủ đủ 16 hạng mục yêu cầu: Win shortcuts (Win đơn/E/I/R/S/A/N/V/D/M/
+  X/Tab/L/Arrow) · Ctrl (Ctrl+Esc, Ctrl+Shift+Esc) · Alt (Tab MRU, F4, Space) · Focus (theo
+  launch, theo click titlebar, DOM⇔WM hợp nhất, không rò phím sang desktop) · Modal priority ·
+  Context menu priority · Explorer (Home + folder thật) · Edge · Notepad · Calculator ·
+  Terminal · Clipboard · Search · Start · Lock screen · Power · Regression.
+- Cross-subsystem regression `tests/tests-regress-adr31.mjs`: **40/40 PASS, 0 pageerror** —
+  S1 Desktop Shell · S2 Explorer/FS · S3 WM · S9/S10 Registry+Start · S11/S25 Task Manager+
+  Process · S12/S24 Settings+Theme · S13 Terminal · S14 Notepad · S15 Calculator · S17 Edge ·
+  S18/S30 NC+Clock · S19 Clipboard · S20 Recycle Bin · S22 Search · S23 Personalization ·
+  S27 Network causal · S29 Power · phòng 3D (WASD hoạt động lại khi rời màn hình).
+- **18 bug fix (đo được trước/sau)**: (1,2,3) Critical/High — shortcut xuyên lock screen /
+  modal / context menu → scope chain cứng, scope cao chặn scope thấp; (4,18) Critical —
+  desktop nuốt Ctrl+A/Delete/F2/type-select của cửa sổ đang focus vì WM focus và DOM focus là
+  hai sự thật → `focusWin` hợp nhất cả hai (`.app-window` + `.app-body` nhận tabindex);
+  (5) High — Explorer view Home/This PC return sớm trước dòng gắn handler → gắn focusable +
+  handler nav cho MỌI view; (6) High — Start mở vẫn type-select icon nền; (7,8) High — app
+  `stopPropagation` nuốt Alt+Tab/Win+V/Win+L trong textbox → cửa dispatch chung, cờ `system`;
+  (9) Medium — Alt+Tab theo thứ tự TẠO cửa sổ → MRU stack thật (`mruTouch` tại focusWin);
+  (10) Medium — switcher kẹt khi mất focus (keyup Alt thất lạc) → `inputReleaseAll` tại blur/
+  visibilitychange; (11) Medium — dialog đóng bằng NÚT rò listener vĩnh viễn (4 dialog = +4)
+  → gỡ ở mọi đường thoát, đo lại 6→6; (12) High — Esc khi cửa sổ đang focus ĐĂNG XUẤT cả
+  phiên → `escapeOwned()` cho app.js hỏi trước; (13) Medium — F3/F4/F5/F10 debug 3D chạy đè
+  lên Windows → guard `isUIOpen`; (14) Medium — kéo cửa sổ dính chuột khi mất `pointerup` →
+  `inputCapture/inputRelease` + `onCancel` tại pointercancel/blur; (15) Low — phím 3D kẹt khi
+  vào Windows → release tại `open()`/`close()`; (16) High — 13 shortcut Windows KHÔNG tồn tại
+  → bảng registry (Win+E/I/R/S/A/N/D/M/X/Tab, Ctrl+Shift+Esc, Alt+Space, Shift+F10);
+  (17) Medium — Ctrl+Alt đụng AltGr (gõ ký tự EU sẽ KHÓA MÁY) → loại `getModifierState('AltGraph')`.
+- Kiến trúc: `inputState {focusOwner, captureOwner, keyboardLayout, pressedKeys, modifierState}`;
+  API `inputGet/inputSet/inputSubscribe/inputDispatch/inputCapture/inputRelease/
+  shortcutRegister/shortcutDispatch` (+ `inputRawKey` cho phím ngữ cảnh, `inputSetFocus`,
+  `inputReleaseAll`). **MỘT** listener keydown toàn cục của shell thay 6 listener rời trong
+  desktop.js. Priority: lock(60) > modal(50) > menu(40) > popup(35) > window(30) > desktop(20)
+  > shell(10); `system:true` xuyên window/desktop/popup nhưng KHÔNG xuyên menu/modal/lock.
+- 6 fix trong vòng verify (đều đo lại): (a) `normCombo` mất key với combo chỉ-modifier và
+  hiểu sai `'Alt+ '` thành Alt trơn → mọi lần bấm Alt bật system menu, nuốt Alt+←/Alt+Tab;
+  (b) trần xuyên phá của `system` phải dừng ở `popup` (ban đầu xuyên cả menu/modal);
+  (c) focus phải trao cho `.app-body` (nơi app gắn onkeydown) chứ không phải khung cửa sổ —
+  sự kiện bubble LÊN; (d) `renderAppBody` thay innerHTML làm rơi DOM focus → khôi phục sau
+  re-render (trừ khi đang gõ trong ô nhập); (e) `renderSearch` focus qua `setTimeout(20ms)`
+  đua với re-render mỗi ký tự → gõ "note" chỉ nhận "n", đổi sang focus đồng bộ;
+  (f) scope đọc biến module trỏ tới node ĐÃ GỠ khỏi DOM → kẹt 'popup', desktop mất bàn phím
+  vĩnh viễn → `live(el)` chỉ tin `isConnected`. Ngoài ra Win đơn phải kích hoạt ở **keyup**
+  với "tap sạch" (Windows), nếu bắt ở keydown thì Win+E/Win+V vừa chạy lệnh vừa bật Start.
+- Screenshot proof: `docs/input-adr31.png` — Notepad giữ focus với text đã gõ, **Clipboard mở
+  bằng Win+V TỪ TRONG textbox** (system shortcut xuyên ô nhập), Explorer ở Documents phía sau,
+  Start đóng: một service điều phối nhiều surface trong cùng khung hình.
+- Known limits (không fake): (1) trình duyệt/OS nuốt một số tổ hợp Win thật (Win+L khóa máy
+  thật, Win+D thu nhỏ trình duyệt) — giữ fallback Ctrl+Alt cho mọi shortcut Win, đã loại AltGr;
+  (2) Alt+F4 phụ thuộc browser không nuốt F4; (3) Win+Tab dùng flyout Task View sẵn có, không
+  phải timeline/virtual desktop đầy đủ (cần subsystem Virtual Desktop riêng); (4) `keyboardLayout`
+  chỉ model cờ AltGr — không có bảng layout/IME thật (web không đọc được layout OS); (5) phím
+  ký tự trong app vẫn do DOM xử lý tự nhiên (by design — service sở hữu routing shortcut +
+  focus/capture, không sở hữu text entry); (6) `inputState` không persist (đúng bản chất input).
+- OUT-OF-SCOPE (ghi nhận, KHÔNG sửa phiên này): Explorer view Home/This PC vẫn thiếu selection/
+  rename/delete bằng bàn phím (handler đầy đủ chỉ gắn cho view có danh sách file — thuộc
+  subsystem Explorer, ADR-7 frozen); Task View chưa có virtual desktop; Notification Center
+  chưa tách khỏi calendar flyout (Win+N mở chung flyout — thuộc ADR-18 frozen).
+
+## PRODUCTION AUDIT (2026-07-28, sau ADR-31) — 3 lifecycle race bug
+
+**KHÔNG tạo ADR mới**: cả 3 root cause là lỗi IMPLEMENTATION (timer không huỷ được /
+thiếu teardown), sửa được trong kiến trúc hiện tại. Không thêm feature, không refactor.
+
+**Phase 0-1.** verify-input 120/120 · regress-adr31 40/40 · 0 pageerror — vẫn tiếp tục audit
+theo pipeline (PASS không đồng nghĩa không còn bug).
+
+**Phase 2 stress** (3 suite mới, lưu trong `tests/`): spam open/close 30× · spam taskbar 40× ·
+spam icon dblclick 20× · 10 app đồng thời · Alt+Tab 12 vòng · spam phím 200× · spam drag 15× ·
+spam resize 12× · spam context menu 25× · spam Start 30× · reload giữa drag · power cycle ×3 ·
+sleep/wake ×3 · lock/unlock ×5 · network/theme toggle flood · clipboard flood 100 · notification
+flood 40 · Edge 25 tab · Explorer 60 navigation · focus storm 200× · chaos 60 thao tác đan xen.
+Kết quả bộ đếm: **0 listener leak, 0 DOM growth, 0 duplicate identity, 0 pageerror**
+(keydown 6→6, pointermove/up 1→1, screenEl children 7→7 sau toàn bộ).
+
+| # | Bug (production) | Runtime proof | Root cause | Severity |
+|---|------------------|--------------|-----------|----------|
+| A | Bấm minimize rồi bấm taskbar mở lại trong <180ms → **cửa sổ BIẾN MẤT vĩnh viễn**, taskbar vẫn báo "running"; mỗi click sau đó lật ngược trạng thái (flex/none/flex/none) | timeline đo được: `restore-clicked` lúc display=flex → `t+260ms` display=**none**; real-mouse 120ms tái hiện 100% | `minimizeWin` đặt `setTimeout(180ms)` KHÔNG giữ handle → không huỷ được. Thêm nữa taskbar state machine đọc `w.minimized` (vẫn false khi đang animate) và `focusedWinId` (đã null) → rơi vào nhánh `minimizeWin` no-op, nuốt click của user | **High** |
+| B | Dialog/menu/flyout **sống sót qua power-off**; modal mồ côi của phiên đã chết chiếm bàn phím ở phiên boot mới → Ctrl+A trên desktop chết, Start không mở được | `dialog_survived_poweroff=1`, `inputScopeIsModal=true`, `desktop_ctrlA=0`, `start=false` sau boot | `destroyAllWindows()` chỉ xoá `.app-window`; và listener power chỉ chạy khi `windows.size` — không có cửa sổ nhưng còn dialog thì **bỏ qua hoàn toàn**. Dialog là scope ưu tiên cao (ADR-31) nên chiếm input | **High** |
+| C | Đóng app rồi bấm mở lại ngay (trong 160ms animation) → **click bị nuốt**, không có cửa sổ nào mở | `after_relaunch_during_close: {wins:[], dom:0}` | Cửa sổ vẫn nằm trong `windows` Map suốt animation → `launch()` đi nhánh "đã mở" → `restoreWin` trên instance SẮP BỊ XOÁ | **Medium** |
+
+**Fix tối thiểu (không mở rộng phạm vi).**
+- (A) `minimizeWin` giữ `rec._minT`; `restoreWin` huỷ timer đang bay trước khi khôi phục;
+  taskbar state machine coi `w._minT` (đang animate minimize) là **đã minimized ⇒ restore**.
+- (B) `destroyAllWindows()` gọi `dialogCancels` (registry mới: mỗi dialog đăng ký hàm huỷ →
+  **resolve promise** bằng giá trị an toàn = nút không-primary, gỡ raw-key handler) rồi xoá
+  mọi surface; điều kiện power-off mở rộng: `windows.size || dialogCancels.size || có surface`.
+  Không xoá DOM trần — làm vậy sẽ treo promise `await w11Dialog(...)` vĩnh viễn.
+- (C) `closeWin` đánh dấu `rec._closing` + giữ `rec._closeT`; `launch()` gặp cửa sổ đang đóng
+  thì **teardown ngay** (remove element + delete registry + procExit) rồi dựng instance mới;
+  `restoreWin/minimizeWin/focusWin/focusTopWindow/altTabOrder` bỏ qua cửa sổ `_closing`.
+
+**Phase 4 verify.** `tests-verify-audit-fixes.mjs` **31/31 PASS, 0 pageerror** (restore tại
++30/+60/+120/+170ms đều VISIBLE và khớp taskbar; relaunch tại +40/+80/+150ms đúng 1 cửa sổ;
+dialog/menu/clipboard/quick-settings đều chết theo power-off; shell dùng được sau mọi chu kỳ).
+Regression: verify-input **120/120**, regress-adr31 **40/40**, stress-lifecycle/race **0 suspect**.
+
+**Đã điều tra và BÁC BỎ (không phải bug — chứng minh bằng đo lại):** toast stack (đúng cap 3),
+`store.notifications` (đúng ring-buffer 6), NC history (đúng cap 20), clipboard history (cap ~25),
+Edge đóng tab cuối = đóng cửa sổ (đúng Edge thật), drag/resize clamp (đúng 280×200, edge-snap
+đúng), window không restore sau reload (**đúng ADR-26**: reload = reboot, chỉ geometry+maximized
+persist — đã verify round-trip 230/119/700/480 + maximized=true).
+
+**Bài học đo đạc (ghi vào tests/README.md):** đếm cửa sổ phải dùng `#winArea > .app-window` —
+`.app-window` trần khớp cả bản CLONE trong taskbar hover-preview và Alt+Tab switcher (đã làm
+suite báo "duplicate window" giả 3 lần); và luôn guard `__DK.isOpen()` trước khi đo hình học
+(phiên đóng → `getBoundingClientRect()` = 0 → báo giả "resize dưới min", "window off-screen").
+
+## SYSTEM-LEVEL PRODUCTION AUDIT (2026-07-29) — cross-subsystem
+
+**KHÔNG ADR mới**: root cause là lỗi IMPLEMENTATION tại một seam (call-site bỏ sót
+save-guard), sửa trong kiến trúc hiện tại. Không thêm feature/polish/architecture.
+
+**Phạm vi.** Không test module đơn lẻ — ép các subsystem TRANH CHẤP tài nguyên dùng chung:
+fs ↔ Explorer/Desktop/Recycle Bin/Search/Start-recent/Notepad/VS Code · clipboard ↔
+Explorer/Notepad/Calc/Terminal · process ↔ WM/Task Manager · association ↔ Explorer/openEntry ·
+theme ↔ mọi surface đang mở · network causal ↔ Edge/Terminal/tray · persistence layer ↔ tất cả.
+4 suite mới: `tests-xaudit-coherence/races/leaks/identity.mjs`.
+
+### Bug tìm được (1, có runtime proof)
+
+| # | Bug | Runtime proof | Root cause | Severity |
+|---|-----|--------------|-----------|----------|
+| X1 | **Mất dữ liệu chưa lưu xuyên subsystem.** Đang sửa file trong Notepad (chưa lưu), mở file khác từ **Explorer / Start Recommended / taskbar jump list / Enter-to-open (file association)** → buffer bị ghi đè, **KHÔNG hỏi**, và không thể khôi phục | `unsaved_work_before="disk-0 <<UNSAVED USER WORK>>"` → sau khi mở từ Explorer: `{prompted:false, buffer:"disk-1"}`; `npSession.buf=null`, `fs.docA="disk-0"` ⇒ mất hẳn. Lặp lại y hệt qua Start Recommended | `npGuardDirty` (ADR-14) là **closure bên trong `renderNotepad`** → chỉ File>Open trong app gọi được. `npOpenExternal` — cửa mà MỌI subsystem khác dùng — ghi thẳng `notepadFile`/`npBuf`, bỏ qua guard | **High (mất dữ liệu)** |
+
+**Fix tối thiểu.** Áp đúng contract dialog của ADR-14 (Save / Don't Save / Cancel) tại
+`npOpenExternal`, dùng state **module-level** (`npIsDirty`/`npBuf`/`notepadFile`) nên KHÔNG
+đụng closure `renderNotepad` đã freeze. Tách `npOpenExternalNow` = hành vi cũ nguyên vẹn;
+buffer sạch → không hỏi (không đổi hành vi). Save ghi qua `store.set` + `clockNow()` đúng
+pipeline fs. Untitled/readonly → giữ buffer, huỷ điều hướng (không mất chữ trong mọi nhánh).
+
+**Verify.** `tests-verify-npguard.mjs` **25/25 PASS, 0 pageerror**: buffer sạch không hỏi ·
+Cancel giữ nguyên chữ và KHÔNG đổi file · Don't Save chuyển file và không đụng đĩa · Save ghi
+đúng nội dung rồi mới chuyển · guard hoạt động ở cả 4 đường ngoài (Explorer dblclick, Enter/
+association, Start Recommended, jump list) · File>Open trong app vẫn hỏi (ADR-14 nguyên) ·
+**hot-exit không đổi** (đóng cửa sổ KHÔNG hỏi, buffer bẩn phục hồi đúng) · không dialog mồ côi,
+input scope sạch. Regression: input 120/120 · regress-adr31 40/40 · audit-fixes 31/31 ·
+xaudit coherence/races/leaks/identity + stress lifecycle/race: **0 suspects**, 0 pageerror.
+
+### Đã điều tra và BÁC BỎ (không phải bug — đo lại chứng minh)
+fs↔Explorer↔Desktop live-refresh (đúng, kể cả rename) · Recycle Bin delete/restore + Search
+loại trừ Trash (đúng) · clipboard chia sẻ: copy file vào history, **cut không vào** (đúng
+ADR-19) · Task Manager ↔ WM ↔ proc (spawn/exit/End task đúng; PID không tái sử dụng) ·
+association `.md`→VS Code (đúng) · Start Recommended tự loại file đã xoá (đúng) · theme dark
+áp **live** lên cửa sổ đang mở + persist qua reload (đúng) · network causal ↔ Terminal ping
+(đúng) · Explorer/Notepad singleton từ 4 nguồn điều hướng (đúng) · Recycle Bin restore vào
+folder đã xoá → **báo lỗi rõ ràng**, không mất file (đúng) · Notepad hot-exit round-trip chính
+xác từng ký tự · VS Code mở file ngoài = thêm TAB nên không mất buffer (đúng — chỉ Notepad
+single-buffer mới có rủi ro) · **0 listener leak, 0 timer leak, 0 DOM growth** qua phiên dài 6
+vòng (node count phẳng 365/365/365…).
+
+### Persistence layer — ghi nhận, KHÔNG sửa
+`uiSet`/`store.set` dùng debounce 400ms với MỘT timer dùng chung; ghi liên tục <400ms/lần sẽ
+làm timer không bao giờ nổ (starvation). **Đã đo: không đường người dùng thật nào chạm tới** —
+gõ nhanh 35ms/phím, kéo cửa sổ liên tục, Task Manager tick 1s, Edge download tick 150ms đều
+flush bình thường (npSession/termHist/fs persist đúng). Chỉ tái hiện được bằng `setInterval`
+100ms tổng hợp. Ghi nhận là giới hạn đã biết; sửa = đổi persistence engine dùng chung của mọi
+subsystem → vượt phạm vi audit và vi phạm "không refactor khi chưa có lỗi production".
+
+## DESTRUCTIVE / FAULT-INJECTION AUDIT (2026-07-29)
+
+**KHÔNG ADR mới**: cả 2 root cause là lỗi IMPLEMENTATION (thiếu null-guard ở cửa đọc
+state + vòng lặp subscriber không cách ly lỗi). Không thêm feature, không đổi kiến trúc.
+
+**Phạm vi.** Giả định mọi subsystem CÓ THỂ hỏng: state persist bị hỏng (35 hình dạng),
+storage fail (quota/readonly/private mode/IndexedDB chết hẳn), input dị dạng (tên file rỗng/
+300 ký tự/NUL/emoji/`<script>`/path traversal), reentrancy (store.set trong subscriber),
+timer race (power-off cắt ngang mọi animation), async interruption (đóng phiên khi promise
+dialog đang treo), focus theft, và lan truyền lỗi giữa các subsystem.
+Suite: `tests-verify-fault.mjs`, `tests-fault-corrupt-state.mjs`, `tests-fault-injection.mjs`,
+`tests-fault-chain.mjs`.
+
+### Bug tìm được (2, có runtime proof)
+
+| # | Bug | Runtime proof | Root cause | Severity |
+|---|-----|--------------|-----------|----------|
+| F1 | **State persist hỏng làm CHẾT VĨNH VIỄN desktop.** Desktop không bao giờ mở lại được, qua MỌI lần reload — người dùng không có đường tự cứu | `boot#1/#2/#3` đều `TypeError` + `desktop_dom_state {icons:0, taskbarButtons:0}`. 4 điểm nổ: `settingsToggles=null` → `applySettingsToggles` (open); `deskIconPos=null` → icon grid (renderShell); `tbPinned=[null]` hoặc **id app đã bị gỡ/đổi tên** → `APPS[id].name` (renderShell); `ideState.tabs=[null]` → `ideIsUntitled(null).startsWith` (hydrate) | `uiGet(key, def)` chỉ trả `def` khi key **undefined** — giá trị `null` ĐÃ LƯU (crash giữa lúc ghi, profile lỗi, downgrade) đi thẳng vào call-site. Không có validate hình dạng ở cửa đọc | **Critical** |
+| F2 | **Lỗi một subsystem kéo sập toàn hệ thống.** Một subscriber ném lỗi → mọi subscriber SAU nó bị bỏ qua, và chính `store.set` ném ra ngoài ⇒ 3D room (`syncVisuals`), phone, network ngừng phản ứng với mọi thay đổi state | `subscriber_isolation {before:1, thrower:1, after:0, setThrew:"Error"}`; chuỗi thật: `tbPinned` stale → `renderShell` ném → `setThrew=TypeError`, `roomSubscriberRan=false` | `store.set` chạy `subs.forEach(f => f())` **không guard** — không cách ly lỗi giữa các subsystem | **Critical** |
+
+**Fix tối thiểu.**
+- (F1) `uiGet`: coi `null` như "chưa có" → dùng default (null không bao giờ là giá trị ui hợp lệ;
+  các call-site cố tình truyền `null` làm default giữ nguyên ngữ nghĩa). Thêm guard tại chỗ:
+  `tbPinned` lọc `APPS[id]` tồn tại (+ chỉ nhận Array), `ideTabs` lọc `typeof === 'string'`,
+  `ideOpen` phải là string, `applySettingsToggles` fallback 2 lớp, `ideIsUntitled` không ném
+  trên input không phải string.
+- (F2) `notifySubs()`: mỗi subscriber chạy trong `try/catch` riêng, log lỗi rồi tiếp tục —
+  dùng cho cả `store.set` và `store.reset`.
+
+**Verify.** `tests-verify-fault.mjs` **53/53 PASS, 0 pageerror**: 17 hình dạng state hỏng đều
+boot + dùng được thật (launch app), 3 lần boot liên tiếp với state hỏng đều mở desktop (hết
+brick), subscriber isolation (set + reset), stale pinned id không phá renderShell và state vẫn
+lan tới subsystem khác, storage fail vẫn gõ/điều hướng được, tên file dị dạng không XSS và
+không pageerror, terminal chịu được lệnh rác. `tests-fault-corrupt-state.mjs` **35/35 boot OK**.
+Regression: input 120/120 · regress-adr31 40/40 · audit-fixes 31/31 · npguard 25/25 ·
+xaudit coherence/races/identity + stress-race + fault-injection: **0 suspects**, 0 pageerror.
+
+### Đã kiểm và KHÔNG phải bug
+Storage write fail (quota) → app vẫn chạy, không pageerror · IndexedDB chết hoàn toàn (private
+mode) → vẫn boot + mở desktop · reentrancy `store.set` lồng 4 tầng → không loop vô hạn, không
+ném · power-off cắt ngang animation ở +30/90/150/200ms → 0 cửa sổ sót, shell dùng được ·
+async interrupt (đóng phiên khi dialog promise treo) → shell sống · focus theft → cửa sổ mới
+nhận phím đúng như Windows, không rơi chữ vào cửa sổ mất focus · 20 lần chuyển power/sleep liên
+tiếp → shell dùng được, scope sạch · XSS qua tên file: **escape đúng**, không inject được.
+
+### Bẫy đo đạc bổ sung
+**Taskbar CÓ THỂ rỗng hợp lệ** khi mọi pin persist đều invalid (không còn gì hợp lệ để ghim) —
+đó không phải "shell chết"; phải kiểm tra bằng desktop icon (luôn tồn tại) trước khi kết luận.
+
+## CHAOS ENGINEERING AUDIT (2026-07-29)
+
+**KHÔNG ADR mới**: root cause là lỗi IMPLEMENTATION (thứ tự ghi/nạp persistence), sửa gọn
+trong `state.js`. Không thêm feature, không đổi kiến trúc.
+
+**Phương pháp.** Chaos có SEED, replay được: random event interleaving · concurrent user
+actions (op thứ hai không chờ op trước lắng) · timer delay/drop · storage latency + failure ·
+rapid reload giữa thao tác · focus change · subsystem restart (power/sleep/lock/session).
+Chỉ báo lỗi khi **vi phạm invariant** hoặc **mất/hỏng state** — không báo "hành vi lạ".
+Invariant kiểm mỗi vòng: identity cửa sổ duy nhất · tối đa 1 cửa sổ focus · z-index không
+trùng · taskbar ⇔ WM · filesystem toàn vẹn (children array, tên string, không trùng) ·
+không cửa sổ kẹt class animation · không overlay mồ côi · input scope không kẹt · bàn phím
+desktop còn sống (đo thật bằng Ctrl+A). Suite: `tests-chaos-interleaving.mjs`,
+`tests-chaos-durability.mjs`.
+
+### Bug tìm được (1, production-reachable, có runtime proof)
+
+| # | Bug | Runtime proof | Root cause | Severity |
+|---|-----|--------------|-----------|----------|
+| K1 | **Ghi đè lúc khởi động XOÁ SẠCH cài đặt người dùng.** User unpin Calculator + đổi icon size sang Large → sau **2 lần reload bình thường**, cả hai tự quay về mặc định và Calculator xuất hiện lại trên taskbar | Log idb khi boot: đúng **một** `PUT ui {keys:1}` → blob 10 key còn `["audioState"]`; `KEYS_LOST=[deskIconPos, deskView, notifHistory, personalization2, qaPins, startPinned, tbPinned, userKey1, userKey2]`. Chaos durability: `tbPinned:null` ở 3/5 vòng | `loadPersisted()` là async, gọi ở CUỐI `app.js`; hydrate cấp module (`audioHydrateState`) chạy NGAY lúc import và gọi `uiSet('audioState',…)`. Timer 400ms nổ TRƯỚC khi IndexedDB trả dữ liệu ⇒ ghi `uiState` 1-key đè lên blob đầy đủ. Thêm nữa `loadPersisted` **thay** `uiState` nên còn nuốt cả write xảy ra trong lúc đang nạp | **High (mất dữ liệu người dùng)** |
+
+**Fix tối thiểu (chỉ `state.js`).** (1) Cổng `uiLoaded`: mọi flush bị hoãn cho tới khi
+`loadPersisted()` xong, sau đó ghi một lần nếu có thay đổi treo. (2) `loadPersisted` **MERGE**:
+blob đã lưu làm nền, các key ghi trong lúc đang nạp được giữ (chúng mới hơn) thay vì thay
+nguyên object. Đường storage-unavailable không đổi: không treo, state trong RAM vẫn hoạt động.
+
+**Verify.** `tests-verify-persist-race.mjs` **20/20 PASS**: profile nhiều key sống qua cold
+boot (0 key mất, PUT lúc boot không bao giờ thu nhỏ blob) · cài đặt người dùng thật còn nguyên
+sau 2 lần reload liên tiếp · storage chậm (delay 1.2s riêng bước đọc `ui`) không mất key ·
+write trong lúc đang nạp được giữ đồng thời với giá trị từ đĩa · không có IndexedDB thì shell
+vẫn mở/chạy/không treo · filesystem vẫn bền. Regression: input 120/120 · regress-adr31 40/40 ·
+audit-fixes 31/31 · npguard 25/25 · fault 53/53 · chaos seed 7/42/1001 **0 violations**,
+chaos durability `tbPinned` persist đủ mọi vòng — 0 pageerror.
+
+### Đã điều tra và BÁC BỎ (không phải bug)
+`scope=true` khi Start/Search đang mở (đúng ADR-31 — chúng là popup sở hữu input; Escape vẫn
+đóng được, bàn phím desktop vẫn sống) · Start còn mở sau sleep/wake (chỉ khác Windows về mặt
+thẩm mỹ, hệ thống vẫn dùng được — không phải mất/hỏng state) · file + nội dung + npSession
+sống qua mọi chuỗi tra tấn (power cycle/sleep/lock/session bounce/reload) · không trùng lặp
+file, không hỏng hình dạng fs.
+
+### Bẫy đo đạc bổ sung (đã trả giá trong phiên này)
+- **Trình duyệt MỚI = IndexedDB RỖNG** → test persistence phải reload trong CÙNG context;
+  `chromium.launch()` lần hai không thấy dữ liệu vừa ghi ⇒ "mất state" giả (đã làm P3/P4 fail oan).
+- **Hook làm chậm IndexedDB phải giữ `req.result`**; ghi đè `onsuccess` sai cách khiến chính
+  `idbGet` trả `undefined` ⇒ đổ lỗi nhầm cho sản phẩm.
+- **Hook chaos phải đăng ký TRƯỚC script INIT**, nếu không `setTimeout` bị thay lại và chaos
+  timer im lặng không chạy (`timersSeen=0` là dấu hiệu harness hỏng, không phải hệ thống ổn).
+
+## ADR-32 — Undo / Redo Service (resolves DEP-2)
+
+**Vì sao subsystem này là tiếp theo.** DEP-2 được ghi trong "DEFERRED CROSS-SUBSYSTEM
+DEPENDENCIES" từ Desktop Shell Finalization: *"undoStack là hạ tầng dùng chung Desktop+Explorer
+(một chiều, không redo stack). Thêm redo chỉ cho Desktop sẽ chẻ đôi hành vi giữa hai surface →
+làm trong pass infrastructure chung."* Đây là mục roadmap tồn đọng duy nhất **thuần additive**:
+DEP-1 (multi-instance WM) buộc đổi `windows: Map<appId>` ⇒ mở lại ADR-3/25/26 đã freeze (refactor,
+không phải thêm mới); DEP-3 (menu accelerator) giá trị nhỏ hơn và đụng `buildMenu` dùng chung.
+
+**Trạng thái trước (đo runtime).** Undo hoạt động (5 op type, 10 call-site `pushUndo`, Ctrl+Z ở
+cả Desktop lẫn Explorer) nhưng: `doUndo()` **pop rồi vứt op đi** ⇒ không có redo. Ctrl+Y không
+làm gì (`after_ctrl_y` == `after_ctrl_z`), không có mục "Redo" trong context menu bất kỳ surface nào.
+
+**Decision.**
+- **Giữ nguyên** `undoStack` + 10 call-site `pushUndo` (frozen). **Chỉ thêm** `redoStack` đối xứng.
+- `doUndo()` ghi thông tin đủ để tái lập vào `op._redo` (delete: danh sách item đã phục hồi;
+  paste/new: bản `structuredClone` của item bị gỡ; move: tên đã chuyển ngược; deskmove:
+  `op._redoPositions` chụp vị trí SAU op) rồi đẩy op sang `redoStack`.
+- `doRedo()` áp lại chiều thuận **trực tiếp trên fs qua cùng `store.set`**, không gọi lại
+  `rbDelete`/`pasteClipboard` (chúng có dialog + side-effect clipboard/notification — redo im lặng
+  là đúng ngữ nghĩa Windows). Redo Delete đưa item lại vào Recycle Bin đúng shape ADR-20
+  (`rbId`/`origin`/`delTime` qua `clockNow()` — ADR-30).
+- **Bất biến**: một hành động MỚI (`pushUndo`) xoá `redoStack` (chuẩn Windows/mọi editor).
+  Cả hai stack cap `UNDO_CAP = 30`.
+- **API**: `doUndo()` / `doRedo()` / `undoCanUndo()` / `undoCanRedo()` / `undoPeek()` /
+  `redoPeek()` / `undoLabelOf(op)`.
+- **Surface**: Ctrl+Y **và** Ctrl+Shift+Z (Windows chấp nhận cả hai) ở Desktop + Explorer;
+  mục "Redo <Action>" trong ctx menu Desktop; **thêm** Undo/Redo vào ctx menu nền Explorer
+  (Explorer thật có, trước đây thiếu hẳn).
+
+**Alternatives rejected.** (a) Redo bằng cách gọi lại chính hàm gốc (`rbDelete`, `pasteClipboard`) —
+sinh dialog xác nhận lần hai và đẩy thêm entry clipboard/notification, sai ngữ nghĩa redo.
+(b) Chỉ thêm redo cho Desktop — đúng điều DEP-2 cấm (chẻ đôi hành vi hai surface).
+(c) Persist undo/redo qua reload — Windows Explorer cũng không giữ; state phiên, không lưu.
+
+**Invariants.**
+1. `undoStack`/`redoStack` là hạ tầng DÙNG CHUNG — Desktop và Explorer không có stack riêng.
+2. `pushUndo` (hành động mới) luôn xoá `redoStack`.
+3. undo → redo → undo phải trở về đúng trạng thái ban đầu (đối xứng) với nội dung file nguyên vẹn.
+4. Redo Delete đi qua đúng shape Recycle Bin của ADR-20, không bypass model.
+5. Không đổi UI/behavior ngoài phần thêm mới; không đụng subsystem đã freeze.
+
+**2 bug PRE-EXISTING phát hiện & sửa trong pass này** (chứng minh có mặt TRƯỚC ADR-32 bằng cách
+revert code rồi chạy lại probe):
+- **Undo Rename vô tác dụng ở CẢ Explorer lẫn Desktop.** `pushUndo({from: f.name})` chạy SAU
+  `store.set` mà `f` là object LIVE trong store ⇒ `f.name` đã là tên MỚI ⇒ op ghi
+  `{from:"r6-new.txt", to:"r6-new.txt"}` (đo được) ⇒ undo là no-op. Fix: chốt `prevName` trước khi
+  mutate. Cũng đổi `Date.now()` → `clockNow()` cho đúng ADR-30.
+- **Nhãn Undo sai**: chỉ map 3 type; `new`/`paste`/`deskmove` đều hiển thị "Undo Delete".
+  Fix: `undoLabelOf()` dùng chung cho cả Undo lẫn Redo (đo: nay hiện "Undo New").
+
+## Subsystem 32 — Undo / Redo Service (ADR-32): **FROZEN** ✔
+- Verify suite `tests/tests-verify-undoredo.mjs`: **33/33 PASS, 0 pageerror**. Bao phủ đủ 5 op
+  type × (undo→redo→undo): delete (Explorer + Desktop) · rename · new · copy/paste · move;
+  cả hai phím tắt (Ctrl+Y, Ctrl+Shift+Z); nội dung file nguyên vẹn qua vòng lặp; stack
+  invariants (hành động mới xoá redo; undo/redo quá stack là no-op vô hại); menu Desktop +
+  Explorer đều có Undo/Redo với nhãn đúng hành động; click "Redo" trong menu chạy thật.
+- Regression (chỉ suite bị ảnh hưởng): ADR-31 Input Service **120/120** (routing Ctrl+Z/Y/Shift+Z),
+  cross-subsystem regression **40/40**, xaudit coherence **0 suspects** (fs ↔ Explorer ↔ Desktop ↔
+  Recycle Bin ↔ Search), audit-fixes **31/31**, npguard **25/25** — tất cả 0 pageerror.
+- Known limits (không fake): (1) undo/redo **không persist qua reload** (state phiên — Explorer
+  thật cũng vậy); (2) redo áp trực tiếp lên fs, **không phát lại dialog/notification** của hành
+  động gốc (đúng ngữ nghĩa redo, ghi rõ để không nhầm là thiếu); (3) undo/redo của Notepad/VS Code
+  là undo **văn bản trong app** (execCommand/editor riêng), không nằm trong stack shell này —
+  đúng như Windows tách biệt; (4) cap 30 op mỗi chiều.
+- OUT-OF-SCOPE (không làm trong pass này): DEP-1 multi-instance WM · DEP-3 menu accelerator keys ·
+  undo cho thao tác ngoài filesystem (đổi setting, theme, personalization) — Windows cũng không có.
+
+## ADR-33 — Menu Engine: Accelerator Keys (resolves DEP-3)
+
+**Vì sao subsystem này là tiếp theo.** Sau ADR-32 (DEP-2 resolved), roadmap còn đúng 2 mục
+deferred: DEP-1 và DEP-3. DEP-1 (multi-instance WM) buộc đổi mô hình `windows: Map<appId, rec>`
+— đo được **61 call-site** `windows.*` và là contract mà ADR-3/25/26 freeze dựa trên ⇒ refactor,
+phải mở lại ADR đã đóng băng (ngoài phạm vi pipeline này). DEP-3 gói gọn trong **một hàm dùng
+chung** `buildMenu`, thuần additive ⇒ chọn DEP-3.
+
+**Trạng thái trước (đo runtime).** `buildMenu` keydown xử lý Escape/Arrow/Home/End/Enter nhưng
+**không có nhánh ký tự**. Đo: mở context menu desktop, gõ "r" (Refresh) → `focusedRow=-1`,
+menu đứng im; gõ "n" (New) → không mở submenu. Không có gạch chân accelerator ở bất kỳ menu nào.
+
+**Decision.**
+- Accelerator gắn **tại `buildMenu`** — engine dùng chung MỌI surface (desktop / explorer /
+  taskbar jump list / Start / Notepad / VS Code) ⇒ một chỗ, mọi menu có ngay, không fork hành vi
+  (đúng điều kiện DEP-3 đặt ra).
+- **Ngữ nghĩa Windows (USER32)**: gõ một ký tự đơn (không kèm Ctrl/Alt/Meta) →
+  (a) khớp **duy nhất một** item enabled ⇒ **kích hoạt** item đó (`.click()`, nên submenu parent
+  sẽ MỞ submenu — đúng hành vi); (b) khớp **nhiều** item ⇒ chỉ **chuyển focus**, xoay vòng giữa
+  các item khớp, không kích hoạt; (c) chỉ khớp item **disabled** ⇒ không làm gì.
+- `menuAccelOf(label)` lấy ký tự đầu qua `textContent` (label có thể chứa HTML như
+  `'<b …>Recent</b>'` — 5 chỗ trong codebase) ⇒ không regex trên chuỗi thô.
+- Tái dùng `rows`/`setFocus`/`focus` sẵn có của engine; **không** thêm state mới, không đổi
+  markup, không đổi CSS, không đụng ADR-31 (menu vẫn sở hữu bàn phím, Ctrl+Esc vẫn bị chặn).
+
+**Alternatives rejected.** (a) Gạch chân chữ cái (`<u>`) như Win32 cổ điển — Win11 context menu
+**không** hiển thị gạch chân mặc định; thêm vào là đổi UI, vi phạm "không đổi UI". (b) Khai báo
+accelerator thủ công per-item (`accel: 'r'`) — phải sửa hàng trăm item ở mọi surface, và Windows
+vốn suy ra từ chữ đầu. (c) Chỉ thêm cho menu desktop — đúng thứ DEP-3 cấm.
+
+**Invariants.**
+1. Accelerator sống trong `buildMenu` — mọi surface dùng chung, không surface nào có bản riêng.
+2. Ký tự đơn KHÔNG kèm Ctrl/Alt/Meta mới tính là accelerator.
+3. Item `disabled` không bao giờ được accelerator chọn hoặc kích hoạt.
+4. Khớp duy nhất ⇒ kích hoạt; khớp nhiều ⇒ chỉ focus + xoay vòng.
+5. Không đổi mô hình bàn phím sẵn có (Arrow/Home/End/Enter/Escape) và không phá quyền sở hữu
+   input của menu theo ADR-31.
+
+## Subsystem 33 — Menu Engine Accelerator Keys (ADR-33): **FROZEN** ✔
+- Verify suite `tests/tests-verify-menuaccel.mjs`: **27/27 PASS, 0 pageerror**. Bao phủ:
+  khớp duy nhất kích hoạt ("r" → Refresh, menu đóng) · item disabled bị bỏ qua · submenu parent
+  MỞ submenu và giữ focus ở parent ("n" → 2 menu, focus "New") · accelerator hoạt động **bên
+  trong submenu** (tạo được Text Document) · cùng engine trên Explorer + taskbar jump list +
+  menu app (Notepad File) · nhánh ambiguity thật (File menu có 3 item chữ "S" → "s" chỉ FOCUS,
+  không kích hoạt) · label HTML không phá suy luận ký tự · Ctrl+R KHÔNG kích hoạt accelerator ·
+  Arrow/Enter/Escape/Ctrl+Esc giữ nguyên (ADR-31 intact).
+- Regression (chỉ suite bị ảnh hưởng): ADR-31 Input Service **120/120**, ADR-32 Undo/Redo
+  **33/33**, cross-subsystem regression **40/40** — tất cả 0 pageerror. Không regression.
+- Known limits (không fake): (1) **không hiển thị gạch chân** chữ accelerator — Win11 context
+  menu cũng không gạch chân mặc định (Alt-reveal của Win32 cổ điển ngoài phạm vi); (2) accelerator
+  suy ra từ **ký tự đầu của label**, không có bảng khai báo per-item như resource file của Win32
+  ⇒ với item cùng chữ đầu, thứ tự xoay vòng theo thứ tự trong menu; (3) không hỗ trợ accelerator
+  đa ký tự (type-ahead nhiều chữ) — Windows menu cũng chỉ một ký tự.
+- OUT-OF-SCOPE: DEP-1 multi-instance WM (còn lại duy nhất trong roadmap; cần mở lại ADR-3/25/26).
+
+## ADR-34 — Virtual Desktop Service (Task View)
+
+**Vì sao subsystem này là tiếp theo.** Roadmap DEP-* đã cạn (DEP-2 xong ở ADR-32, DEP-3 xong ở
+ADR-33, DEP-1 vẫn chờ quyết định vì phải mở lại ADR-3/25/26). Quét toàn bộ codebase tìm subsystem
+Windows CÒN THIẾU: Virtual Desktop là **subsystem có tên, đứng độc lập, lớn nhất** chưa tồn tại —
+và chính ADR-31 (frozen) đã ghi nợ nó trong Known limits: *"Win+Tab dùng flyout Task View sẵn có,
+không phải timeline/virtual desktop đầy đủ (**cần subsystem Virtual Desktop riêng**)"*. Tức ADR
+frozen **cho phép** làm, không chặn. Các ứng viên còn lại nhỏ hơn hoặc là stub lẻ (Compress to ZIP,
+Print, Notification Center tách flyout).
+
+**Trạng thái trước (đo runtime, `probe-vdesk.mjs`).**
+
+| Đo | Kết quả |
+|---|---|
+| Khái niệm virtual desktop trong DOM/API | **false** (0 phần tử `.vdesk*`) |
+| Task View là surface toàn màn hình (Win11) | **false** — chỉ dựng `.w11ctx` (context menu) |
+| Task View có thumbnail | **false** |
+| Task View có "New desktop" | **false** |
+| Win+Ctrl+→ chuyển desktop | **false** (visible 2 → 2) |
+
+**Decision.**
+- **Mô hình ADDITIVE — KHÔNG mở lại ADR-3.** `windows: Map<appId, rec>` GIỮ NGUYÊN; quan hệ
+  window→desktop nằm ở **bảng phụ** `winDesk: Map<appId, deskIdx>`. Nhờ vậy: ADR-26 không đổi key
+  `'winpos:'+id`, ADR-25 không đổi `procTable`, ADR-9 vẫn phân giải theo `appId`. DEP-1
+  (multi-instance) **trực giao** — không bị chặn thêm, cũng không được giải quyết ở đây.
+- **Source of truth**: `vdesks[]` (danh sách) + `vdeskCur` (chỉ số) + `winDesk` (quan hệ). Mọi
+  surface (taskbar · Alt+Tab · snap assist · Win+D · Win+M · Task View) chỉ ĐỌC qua
+  `vdeskOf()` / `vdeskOnCur()` — không surface nào giữ bản sao.
+- **LUẬT HIỂN THỊ DUY NHẤT**: visible ⇔ `vdeskOnCur(id) && !minimized`. `vdeskSyncWin()` là cửa
+  ghi `style.display` DUY NHẤT của service (minimize và virtual-desktop là hai lý do ẩn KHÁC nhau,
+  không được đè nhau).
+- **Task View = surface thật** (`.taskview`): lưới cửa sổ của desktop hiện hành + dải desktop ảo +
+  "New desktop". Thumbnail = **CLONE DOM thật** (đúng pattern taskbar preview / Alt+Tab / snap
+  assist — không fake ảnh chụp). Taskbar VẪN hiện (Win11: `inset:0 0 48px 0`).
+- **Ngữ nghĩa Windows**: cửa sổ mới thuộc desktop đang xem · đóng desktop **KHÔNG đóng app**
+  (cửa sổ dồn sang desktop bên trái) · desktop cuối cùng không đóng được · restore app ở desktop
+  khác thì **chuyển sang desktop đó** · tạo desktop xong **chuyển sang ngay**.
+- **Persist**: chỉ **tên desktop** (`uiSet('vdeskNames')`). Quan hệ window→desktop chết cùng
+  session — đúng ADR-26 (reload = reboot, app không tự mở lại). Boot luôn về desktop đầu.
+- ADR-31: `.taskview` khai báo là scope **popup** ⇒ sở hữu bàn phím, Esc đóng đúng một cấp, và
+  bị dọn trong `destroyAllWindows()` như mọi overlay khác (đúng fix fault-injection đã frozen).
+
+**Alternatives rejected.** (a) Đổi `windows` thành `Map<deskIdx, Map<appId,…>>` — phá ADR-3 và
+61 call-site, không cần thiết vì quan hệ 1-1 biểu diễn được bằng bảng phụ. (b) Mỗi desktop một
+`#winArea` riêng — nhân bản DOM, phá `zTop`/focus/`wsSave` dùng chung. (c) Giữ ctx-menu cũ và chỉ
+thêm mục "New desktop" — đúng thứ mà "no fake behavior" cấm: Task View thật là surface, không phải
+menu.
+
+**Invariants.**
+1. `windows` (ADR-3) là identity model DUY NHẤT; `winDesk` chỉ là quan hệ phụ, xoá cùng cửa sổ.
+2. `vdeskSyncWin()` là cửa ghi `style.display` duy nhất của service; visible ⇔ cùng desktop && !minimized.
+3. Đóng desktop KHÔNG BAO GIỜ đóng app.
+4. Luôn tồn tại ≥ 1 desktop.
+5. Mọi surface đọc trạng thái desktop qua `vdeskOf()`/`vdeskOnCur()`, không tự suy luận.
+6. Chỉ tên desktop được persist; quan hệ window→desktop là state phiên.
+
+**BUG PRE-EXISTING (ADR-31 `matchCombo`) — chứng minh TRƯỚC khi sửa.** `probe-metacombo.mjs` chạy
+trên code **chưa** sửa: nhánh `combo.meta` bỏ qua `combo.ctrl`/`combo.alt`, nên mọi tổ hợp
+`Win+Ctrl+*` khớp nhầm shortcut `Win+*`:
+
+| Phím | Combo đăng ký | Kỳ vọng | Đo được |
+|---|---|---|---|
+| `Win+Ctrl+←` | chỉ có `Win+←` | no-op | **snap trái** `300px → 0px, w=626px` |
+| `Win+Ctrl+D` | chỉ có `Win+D` | no-op | **show desktop**, visible `1 → 0` |
+
+⇒ Không thể đăng ký bất kỳ shortcut virtual-desktop nào nếu không sửa. Fix: khi dùng phím Win
+THẬT thì so khớp cả `ctrl`/`alt`; nhánh fallback `Ctrl+Alt` (thay phím Win, ADR-31) từ chối combo
+đòi thêm ctrl/alt vì không biểu diễn được. Fallback riêng cho nhóm này: `Ctrl+Alt+Shift+*`.
+
+## Subsystem 34 — Virtual Desktop Service (ADR-34): **FROZEN** ✔
+- Verify suite `tests/tests-verify-vdesk.mjs`: **56/56 PASS, 0 pageerror**. Bao phủ 10 nhóm:
+  (A) Task View là surface toàn màn hình thật, không phải ctx-menu, thumbnail là clone DOM, sở hữu
+  input scope ADR-31, Win+Tab toggle 2 chiều; (B) tạo/chuyển desktop, cách ly cửa sổ, cửa sổ vẫn
+  SỐNG trong DOM khi ẩn, taskbar bám desktop hiện hành, Win+Ctrl+D/←/→, no-op an toàn ở biên;
+  (C) Alt+Tab và Win+D chỉ tác động desktop hiện hành (Alt+Tab đếm 2 chứ không phải 3 cửa sổ);
+  (D) "Move to" desktop khác qua ctx menu trong Task View; (E) rename inline + đóng desktop;
+  (F) đóng desktop KHÔNG giết app (3 cửa sổ còn nguyên), desktop cuối không đóng được (item `dis`);
+  (G) regression của bug matchCombo: `Win+Ctrl+←` hết snap, `Win+←` VẪN snap; (H) persist tên qua
+  reload (IDB), boot về desktop đầu, không cửa sổ nào sống lại (ADR-26); (I) power cycle: surface
+  bị dọn, danh sách desktop còn; (J) `vdeskNames` hỏng kiểu → shell vẫn boot, fallback 1 desktop.
+- Regression (chỉ suite bị ảnh hưởng): ADR-31 Input **120/120** · cross-subsystem **40/40** ·
+  audit-fixes (lifecycle races) **31/31** · ADR-33 menu accel **27/27** · ADR-32 undo/redo **33/33** ·
+  fault tolerance **53/53** · stress lifecycle **0 suspects, delta 0 listener/DOM** — tất cả 0 pageerror.
+- **HAI lỗi HARNESS (không phải lỗi sản phẩm) — truy tới tận gốc, không đoán**:
+  (1) `verify-input.clean()` viết trước khi Task View tồn tại nên **không dọn `.taskview`**; surface
+  toàn màn hình sống sót và nuốt pointer của 4 test sau ⇒ 114/120. Thêm `.taskview` vào teardown →
+  **120/120**. (2) Suite ADR-34 ban đầu dùng `.click()` để focus cửa sổ, nhưng `focusWin` gắn ở
+  **`pointerdown`** ⇒ `focusedWinId` vẫn ở cửa sổ khác và `Win+←` snap nhầm cửa sổ đó. Đã đổi sang
+  `PointerEvent('pointerdown')`. Ngoài ra 2 FAIL của audit-fixes/menuaccel là **flake do chạy song
+  song**: chạy lại tuần tự 31/31 và 27/27 (xác nhận 2 lần).
+- Screenshot proof: `docs/vdesk-adr34.png` — hai desktop đã đổi tên ("Work", "Research"), Terminal
+  hiển thị bằng clone DOM thật, desktop đang chọn viền sáng, taskbar vẫn hiện đúng Win11.
+- Known limits (không fake): (1) **quan hệ window→desktop không persist** qua reload — Windows thật
+  có "Restart apps" nhưng ADR-26 đã chốt reload = reboot, không tự mở lại app; chỉ TÊN desktop sống.
+  (2) Không kéo-thả cửa sổ giữa các desktop bằng chuột trong Task View (Windows có) — dùng ctx menu
+  "Move to"; kéo-thả cần drag model riêng, không thuộc phạm vi service này. (3) Không có wallpaper
+  riêng từng desktop (Win11 có) — thuộc ADR-23 Personalization đã frozen. (4) Không "Show windows
+  from all desktops on the taskbar" toggle — Win11 default là OFF, đã theo default. (5) Không hiệu
+  ứng trượt khi chuyển desktop (animation thuần thẩm mỹ, đề cấm thêm polish). (6) Tối đa 12 desktop.
+  (7) `Win+Ctrl+*` bị một số trình duyệt/OS nuốt → có fallback `Ctrl+Alt+Shift+*`.
+- OUT-OF-SCOPE: DEP-1 multi-instance WM (vẫn cần mở lại ADR-3/25/26 — service này **trực giao**,
+  không giải quyết cũng không cản); virtual desktop cho phone.js / 3D room.
+
+## ADR-35 — Archive (ZIP) Service
+
+**Vì sao subsystem này là tiếp theo (tự chọn, không hỏi).** Sau khi ADR-34 FROZEN, quét lại toàn
+bộ codebase (TODO/FIXME/stub/placeholder/missing Windows behaviors). Kết quả còn lại:
+
+| Ứng viên | Đánh giá | Kết luận |
+|---|---|---|
+| **Compress to ZIP / Extract All** | `disabled: true` stub, là **capability Explorer trung tâm** của Win11; fs ảo đã có đủ đường ghi (`store.set` + `withDir`), icon `zip` có sẵn, Undo có sẵn | **CHỌN** |
+| Print… / Page setup… | Cần model máy in + print preview; `project.txt` ghi rõ *"Thêm máy in (ngoài scope MVP)"* | Bỏ |
+| Notification Center tách khỏi calendar flyout | Là **refactor UI** của ADR-18 đã FROZEN, không thêm capability | Bỏ (cần supersede) |
+| Sign out / Uninstall | ADR-29 đã chốt: máy single-user, sign-out vô nghĩa trong model phòng | Bỏ |
+| Add to Favorites / Show more options | Trùng Quick access (đã có) / menu legacy Win10 | Bỏ |
+
+⇒ ZIP là mục **giá trị cao nhất còn lại** và **thuần additive** (mở rộng kiến trúc hiện có, không
+đụng ADR frozen nào) ⇒ theo quy tắc #4, tạo ADR và chạy tiếp Phase 0→5 luôn.
+
+**Trạng thái trước (đo runtime, `probe-zip.mjs`).**
+
+| Đo | Kết quả |
+|---|---|
+| Explorer ctx menu có "Compress to ZIP file" | true nhưng **`disabled: true`** (stub) |
+| Có "Extract All" | **false** (không tồn tại) |
+| File `.zip` nào trong fs | **`[]`** (không có) |
+| Stub disabled còn lại trong menu file | `Add to Favorites`, `Compress to ZIP file`, `Show more options` |
+
+**Phạm vi dự kiến (Phase 1 sẽ chốt).** Compress to ZIP (file/folder/multi-selection) · Extract All
+(có dialog chọn đích như Windows) · Extract Here · mở `.zip` trong Explorer để xem nội dung ·
+`.zip` là entry fs thật (`type:'file'`, có `zipEntries`) — không fake, không placeholder ·
+tích hợp Undo (ADR-32) · file association + icon (ADR-21/ADR-9) · Properties hiện đúng size.
+
+**Ràng buộc.** Không đụng ADR-2/6/7 (Explorer frozen) ngoài việc **thêm** item menu và handler;
+không đổi schema fs (thêm field trên entry là additive, `fsMigrate` đã null-safe); nén là mô hình
+**store-only** (không cài thư viện nén thật — sẽ ghi rõ ở Known limits, tính size theo nội dung
+thật chứ không bịa số).
+
+**Decision (chốt sau Phase 1).**
+- **Archive là entry fs THẬT**, không phải overlay UI: `{ name:'x.zip', type:'file', zip:[{path,type,content}] }`.
+  `zip` là field **THÊM** trên entry ⇒ không đổi schema, entry cũ thiếu field vẫn hợp lệ
+  (`fsResolve`/`fsMigrate` vốn null-safe — đúng pattern migration ADR-26).
+- **Một cửa ghi fs duy nhất**: mọi thao tác đi qua `store.set` + `withDir` (giống `newEntry`),
+  nên Explorer/Desktop/Search/Recycle Bin tự đồng bộ, không cần đường refresh riêng.
+- `zipFlatten` giữ **nguyên cây** (folder entry + file entry theo path tương đối);
+  `zipExtractInto` dựng lại từng cấp. Round-trip nội dung **byte-identical** (đo được).
+- **Đúng ngữ nghĩa Windows** (đối chiếu tài liệu Win11): nén một FOLDER thì archive chứa
+  **chính folder đó**, và Extract All mặc định đích là thư mục **trùng tên archive** ⇒ kết quả
+  thật là `Documents\proj\proj\…`. Đây KHÔNG phải bug — suite ban đầu kỳ vọng sai, đã sửa kỳ vọng.
+- Mở `.zip` = **xem nội dung** (Compressed Folder, chỉ đọc), KHÔNG mở bằng Notepad.
+- Type name khai báo tại **registry ADR-7 duy nhất** (`EXT_TYPE_NAMES.zip`), icon tại `ffile()`
+  duy nhất — không hardcode rải rác. Size lấy qua `entrySizeOf()` dùng chung cho
+  list/tiles/Properties (archive rỗng `content` nên nếu không có helper sẽ hiện sai 1 KB).
+- Undo (ADR-32): Compress và Extract All đẩy op `new` ⇒ Ctrl+Z gỡ đúng thứ vừa tạo.
+
+**Invariants.**
+1. `.zip` là file thật trong fs; không có store phụ cho archive.
+2. Mọi ghi archive/extract đi qua `store.set` + `withDir` — không đường tắt.
+3. Nội dung nén là COPY THẬT của file nguồn; không sinh dữ liệu giả.
+4. `entrySizeOf()` là cửa duy nhất tính size hiển thị cho entry (kể cả .zip).
+5. Compress bị chặn ở nơi không ghi được (`fsWritable`) và ở Recycle Bin (menu bin riêng).
+6. Mở `.zip` không bao giờ rơi vào Notepad.
+
+## Subsystem 35 — Archive (ZIP) Service (ADR-35): **FROZEN** ✔
+- Verify suite `tests/tests-verify-zip.mjs`: **35/35 PASS, 0 pageerror**. Bao phủ 8 nhóm:
+  (A) Compress file: menu hết `disabled`, tạo `.zip` cùng thư mục, entry THẬT, nội dung
+  **byte-identical**, nguồn nguyên vẹn, type name từ registry, size cột đúng; (B) nén lại không
+  đè — đặt tên `(2)`; (C) mở `.zip` = dialog xem nội dung, **không** mở Notepad, có Extract All;
+  (D) menu của `.zip` đổi thành Extract All/Extract Here và **không** còn Compress, Extract Here
+  khôi phục đúng nội dung; (E) nén FOLDER giữ nguyên cây 4 path kể cả file lồng 2 cấp;
+  (F) Extract All dựng lại cây tại đích người dùng chọn (đúng double-nest của Windows);
+  (G) Ctrl+Z gỡ archive vừa nén (ADR-32); (H) Recycle Bin không có Compress, 0 pageerror.
+- Regression (chỉ suite bị ảnh hưởng): ADR-32 Undo/Redo **33/33** · xaudit coherence
+  (fs↔Explorer↔Desktop↔Bin↔Search) **0 suspects** · ADR-34 Virtual Desktop **56/56** ·
+  Notepad save-guard cross-subsystem **25/25** — tất cả 0 pageerror. Không regression.
+- **3 lỗi HARNESS (không phải lỗi sản phẩm) — truy tới tận gốc**: (1) kỳ vọng F3-F5 sai vì
+  tưởng Extract All không lồng thư mục — đối chiếu tài liệu Win11 thì Windows lồng thật;
+  (2) H1 đo nhầm menu vì Recycle Bin RỖNG nên `rowNames()` trả row còn sót của thư mục trước;
+  (3) Cut/Copy/Rename/Delete nằm ở **icon row** của menu Win11, không phải `.ctx-item` ⇒ quét
+  `/^Delete/` trên `.ctx-item` không thấy gì; đổi sang phím Del (cùng pipeline rbDelete ADR-20).
+- Screenshot proof: `docs/zip-adr35.png` — `report.zip` trong Explorer (Type "Compressed (zipped)
+  Folder", icon zip), dialog xem nội dung liệt kê đúng cây `report/`, `report/data`,
+  `report/data/q3.csv`, `report/summary.txt`.
+- Known limits (không fake): (1) **store-only, không có thuật toán nén thật** (DEFLATE) — size
+  hiển thị là size nội dung thật, KHÔNG bịa tỉ lệ nén; web không có zlib sẵn và thêm thư viện nén
+  nằm ngoài phạm vi "không thêm dependency"; (2) không đọc/ghi file .zip nhị phân của thế giới
+  thật (fs là ảo); (3) không mật khẩu/mã hoá; (4) không kéo-thả file VÀO archive (Windows có) —
+  archive là read-only sau khi tạo, phải Extract rồi nén lại; (5) Extract ghi đè file trùng tên
+  mà không hỏi từng file (Windows có dialog "Replace or Skip"); (6) không "Send to > Compressed
+  folder" trong menu legacy (`Show more options` vẫn là stub Win10 ngoài phạm vi).
+- OUT-OF-SCOPE: Print/Page setup (cần model máy in — `project.txt` ghi rõ ngoài scope MVP);
+  Notification Center tách flyout (refactor ADR-18 frozen); DEP-1 multi-instance WM.
+
+## ADR-36 — Print Service (Microsoft Print to PDF)
+
+**Vì sao subsystem này là tiếp theo (tự chọn, không hỏi).** Quét lại sau khi ADR-35 FROZEN:
+
+| Ứng viên còn lại | Đánh giá | Kết luận |
+|---|---|---|
+| **Print… / Page setup…** | 2 stub `disabled:true` trong Notepad; Win11 **luôn có** virtual printer "Microsoft Print to PDF" ⇒ in ra **file .pdf THẬT trong fs**, có deliverable đo được | **CHỌN** |
+| Show more options (3 chỗ) | Menu **legacy Win10** — Win11 chỉ chuyển sang shell cũ, không có nội dung mới | Bỏ |
+| Uninstall / Sign out | ADR-29 chốt máy single-user; gỡ app khỏi registry ADR-9 frozen là phá contract | Bỏ (cần supersede) |
+| Add to Favorites | Trùng Quick access đã có (`qaPins`) | Bỏ |
+| Explorer > Options | Folder Options là control panel legacy; setting đã nằm ở Settings (ADR-12) | Bỏ |
+| New window (Notepad) | Chính là **DEP-1 multi-instance** — cần mở lại ADR-3/25/26 | Bỏ (chờ quyết định) |
+
+**Đính chính chủ động.** Ở ADR-35 tôi loại Print với lý do *"cần model máy in, `project.txt` ghi
+ngoài scope MVP"*. Đọc lại đúng nguyên văn seed: *"[ ] Thêm máy in (ngoài scope MVP)"* — nói về
+**máy in vật lý trong phòng 3D**, không phải print pipeline của Windows. Win11 có sẵn printer ảo
+**Microsoft Print to PDF** không cần phần cứng. Vậy đánh giá cũ SAI ở phạm vi; Print hợp lệ và
+**không** đụng `project.txt`. Ghi lại để không tự mâu thuẫn giữa hai ADR.
+
+**Trạng thái trước (đo runtime, `probe-print.mjs`).**
+
+| Đo | Kết quả |
+|---|---|
+| Notepad File menu có "Print…" | true nhưng **`disabled:true`** (stub) |
+| "Page setup…" | true nhưng **`disabled:true`** (stub) |
+| `Ctrl+P` mở gì đó | **false** (không bind) |
+| Khái niệm printer trong state | **`[]`** (không tồn tại) |
+| File `.pdf` nào trong fs | **`[]`** |
+
+**Phạm vi dự kiến (Phase 1 sẽ chốt).** Print dialog Win11 (chọn printer, số bản, khổ giấy,
+hướng, phạm vi trang) · **Microsoft Print to PDF** ghi ra file `.pdf` THẬT trong fs (nội dung là
+text đã phân trang — không bịa binary PDF) · Page setup (khổ/hướng/lề/header-footer) persist ·
+print queue + notification khi xong (ADR-18) · `.pdf` mở được (association ADR-21) ·
+consumer: Notepad trước, ghi rõ app nào chưa nối.
+
+**Ràng buộc.** Thuần additive: không đụng ADR-14 (Notepad) ngoài việc **bật** 2 item menu sẵn có;
+printer registry là bảng mới, không sửa APPS (ADR-9); ghi file qua đúng `store.set` + `withDir`
+như ADR-35; không thêm dependency (không sinh PDF nhị phân thật — sẽ ghi rõ ở Known limits).
+
+**Decision (chốt sau Phase 1).**
+- **`prtPrint(job)` là CỬA IN DUY NHẤT.** App không tự render/phân trang/ghi file — chỉ nộp
+  `{title, text, dir}`. Notepad là consumer đầu tiên; app sau chỉ cần gọi cùng hàm.
+- **Printer registry** `PRINTERS` (Microsoft Print to PDF · Microsoft XPS Document Writer) là bảng
+  MỚI, không đụng `APPS` (ADR-9 frozen) vì printer không phải application.
+- **Deliverable là FILE THẬT** trong fs (`.pdf`/`.xps`), ghi qua `store.set` + `withDir` — cùng một
+  đường ghi với ADR-35, nên Explorer/Search/Recycle Bin/Properties tự đồng bộ.
+- **Phân trang tính THẬT**: `prtPaginate` word-wrap theo số cột của khổ giấy rồi cắt theo số dòng
+  mỗi trang (A4 portrait = 48 dòng). Đo được 40→1, 60→2, 200→5 trang. Không hardcode.
+- `prtGet/prtSet` persist `printSetup` (printer/size/orientation/copies/margin/header), validate
+  từng field khi đọc — theo đúng pattern fault-tolerant của `tbPinned`/`vdeskNames`.
+- **`w11Dialog` mở rộng ADDITIVE**: thêm tham số TUỲ CHỌN thứ hai `onMount(bodyEl)` và trả kèm
+  `el` **chỉ khi** có `onMount` ⇒ mọi call-site cũ giữ nguyên kiểu trả về (đã regression 4 suite).
+- Notification qua `store.notifications` — đúng producer duy nhất của ADR-18, KHÔNG chèn thẳng
+  vào `ncHistory`. Undo qua `pushUndo({type:'new'})` của ADR-32. Type name/icon khai báo mỗi thứ
+  một chỗ (`EXT_TYPE_NAMES`, `ffile`).
+
+**Invariants.**
+1. Mọi lệnh in đi qua `prtPrint()`; app không tự ghi file in.
+2. Bản in là file thật trong fs, đặt tên không đè (dùng chung bộ `(2)` của ADR-35).
+3. Số trang do `prtPaginate` tính từ nội dung + khổ giấy, không phải số bịa.
+4. `printSetup` hỏng kiểu ⇒ fallback default, không làm chết shell.
+5. Print đẩy notification qua `store.notifications` (producer ADR-18 duy nhất).
+6. `w11Dialog` không có `onMount` phải trả về ĐÚNG kiểu cũ.
+
+## Subsystem 36 — Print Service (ADR-36): **FROZEN** ✔
+- Verify suite `tests/tests-verify-print.mjs`: **32/32 PASS, 0 pageerror**. Bao phủ 7 nhóm:
+  (A) hai stub `disabled:true` nay là lệnh thật; (B) Print dialog: 2 printer, copies/orientation/
+  paper, live page count, Escape huỷ mà KHÔNG in; (C) in ra **file .pdf thật** đúng tên tài liệu,
+  chứa nội dung thật + header "Page 1 of N" + thông số giấy; (D) phân trang đo được 40→1, 60→2,
+  200→5 và đơn điệu tăng; (E) Page setup đổi Legal/landscape → persist `uiSet` và **đổi output
+  thật**, in lần hai không đè lần một; (F) tích hợp: type "PDF Document" trong Explorer từ registry
+  ADR-7, notification ADR-18, **Ctrl+Z gỡ bản in** (ADR-32); (G) `printSetup` hỏng kiểu → shell vẫn
+  boot, dialog vẫn chạy, fallback A4 portrait.
+- Regression (chỉ suite bị ảnh hưởng bởi `w11Dialog`/Notepad/fs): Notepad save-guard **25/25** ·
+  ADR-35 ZIP **35/35** · ADR-31 Input **120/120** · Fault tolerance **53/53** — 0 pageerror.
+- **1 defect PRE-EXISTING, chứng minh rồi KHÔNG sửa (ngoài phạm vi subsystem này).** Suite ban đầu
+  fail nhóm C vì sau khi một dialog đóng thì `Ctrl+P` "không làm gì". Truy tới gốc:
+  phím tắt của Notepad chỉ chạy khi **TEXTAREA** giữ DOM focus; dialog đóng thì focus về
+  `.app-body`. Chứng minh là PRE-EXISTING bằng cách **revert toàn bộ ADR-36** rồi đo `Ctrl+O`
+  (ADR-14, không liên quan Print): body-focus ⇒ menu KHÔNG mở (false), textarea-focus ⇒ mở (true).
+  Cùng một hành vi, cùng nguyên nhân ⇒ thuộc ADR-14/31, **không** phải regression của Print.
+  Đã sửa HARNESS (focus textarea trước Ctrl+P), không sửa sản phẩm — đúng luật "không sửa việc
+  không liên quan". Ghi nhận vào Known limits để pass Notepad/Input sau xử lý.
+- Screenshot proof: `docs/print-adr36.png` — Print dialog trên Notepad 60 dòng, printer
+  "Microsoft Print to PDF", live count "2 page(s) will be produced."
+- Known limits (không fake): (1) **không sinh PDF nhị phân thật** (không có zlib/PDF writer, và
+  đề cấm thêm dependency) — file là text đã phân trang, header ghi rõ `%PDF-1.7-sim`, KHÔNG giả
+  vờ là PDF hợp lệ; (2) `copies` được ghi vào job/queue nhưng chỉ sinh MỘT file (máy in ảo thật
+  cũng chỉ tạo 1 file bất kể số bản); (3) chưa có print-preview đồ hoạ và chưa chọn range trang
+  (dialog có đủ printer/copies/orientation/paper); (4) print queue `prtQueue` có model + trạng thái
+  nhưng CHƯA có UI cửa sổ queue (Windows có) — ghi nhận, không fake nút mở; (5) consumer hiện tại
+  chỉ **Notepad**; Edge/Photos/VS Code chưa nối (mỗi app cần nguồn text riêng) — không bật menu
+  giả ở các app đó; (6) không máy in vật lý/mạng — đúng `project.txt` "thêm máy in ngoài scope".
+- OUT-OF-SCOPE: defect focus của Notepad shortcut (PRE-EXISTING, thuộc ADR-14/31);
+  DEP-1 multi-instance WM; "Show more options" legacy Win10.
+
+## ADR-37 — Printers & Scanners (Settings page + Print queue UI)
+
+**Vì sao subsystem này là tiếp theo (tự chọn, không hỏi).** Quét lại sau khi ADR-36 FROZEN:
+
+| Ứng viên còn lại | Đánh giá | Kết luận |
+|---|---|---|
+| **Printers & scanners + print queue UI** | ADR-36 vừa dựng service THẬT (printer registry + `prtQueue` có state) nhưng **không có surface nào để xem/quản lý** — chính 2 Known limits tôi tự ghi. Win11 có `Settings > Bluetooth & devices > Printers & scanners` và cửa sổ hàng đợi khi double-click printer | **CHỌN** |
+| Show more options (3 chỗ) | Menu legacy Win10, không có nội dung mới | Bỏ |
+| Uninstall / Sign out | ADR-9/29 frozen: gỡ app khỏi registry & single-user model | Bỏ (cần supersede) |
+| Add to Favorites | Trùng Quick access (`qaPins`) | Bỏ |
+| Explorer > Options | Folder Options legacy; setting đã ở Settings (ADR-12) | Bỏ |
+| New window (Notepad) | Chính là DEP-1 multi-instance | Bỏ (chờ quyết định) |
+| Notepad shortcut cần textarea focus | Defect PRE-EXISTING đã chứng minh ở ADR-36 | Để pass Notepad/Input xử lý |
+
+⇒ Ưu tiên **hoàn thiện thứ vừa xây** thay vì mở mặt trận mới: service không có surface thì người
+dùng không chạm tới được. Thuần additive ⇒ tạo ADR và chạy Phase 0→5 luôn.
+
+**Trạng thái trước (đo runtime, `probe-spooler.mjs`).**
+
+| Đo | Kết quả |
+|---|---|
+| `SETTINGS_PAGES` hiện có | System · Sound · Network & internet · Personalization · Apps · Accounts · About (**7**) |
+| Có trang "Printers & scanners" | **false** |
+| Settings "Find a setting" tra "printer" | **NO RESULTS** |
+| Có UI hàng đợi in | **false** |
+| Start có mục Printers | **false** |
+
+**Phạm vi dự kiến (Phase 1 sẽ chốt).** Thêm MỘT entry vào `SETTINGS_PAGES` (registry ADR-12 vốn
+được thiết kế để đọc — thêm data, không sửa logic) + trang render danh sách printer từ `PRINTERS`
+(ADR-36), đặt **Set as default**, xem **print queue** thật từ `prtQueue`, huỷ job, "Open print
+queue" mở cửa sổ hàng đợi; Settings search tự tìm được nhờ `keywords`.
+
+**Ràng buộc.** Không sửa logic Search/Settings đã frozen — chỉ thêm phần tử registry (đúng cách
+ADR-12 mô tả: *"SETTINGS_PAGES = registry duy nhất … shell Search cùng đọc (thêm data, không sửa
+logic Search)"*); printer state đọc/ghi qua service ADR-36, không tạo bản sao.
+
+**Decision (chốt sau Phase 1).**
+- **Thêm DATA, không sửa logic.** Đúng một entry `{id:'printers', …, keywords:[…]}` vào
+  `SETTINGS_PAGES` ⇒ sidebar, keyboard nav, "Find a setting" và shell Search **tự** có, vì ADR-12
+  đã thiết kế registry để đọc. Không đụng `searchSettingsPages`/`renderSettings` routing.
+- **Trang printers KHÔNG giữ state riêng**: render từ `PRINTERS` + `prtDefault()` + `prtQueueGet()`
+  của ADR-36. Một sự thật ⇒ đổi default trong Settings thì **Print dialog mở ra đúng printer đó**
+  (đo được ở C4).
+- **Default printer = chính `printSetup.printer`** (ADR-36), KHÔNG thêm key persist mới ⇒ không
+  thể lệch giữa hai surface.
+- `prtCancel(id)` chỉ đổi **trạng thái job**, KHÔNG xoá file đã sinh — đúng Windows (trang đã in
+  không thu hồi được). `prtClearQueue()` dọn danh sách.
+- Notification "Print" nhận action **"Open print queue"** qua bảng `NC_ACTIONS` phía NC (ADR-18
+  cho phép: action routing nằm ở NC, không đụng producer).
+- Toggle "Let Windows manage my default printer" hiển thị **disabled + ghi rõ Off** — không fake
+  một công tắc không có hành vi.
+
+**Invariants.**
+1. `SETTINGS_PAGES` vẫn là registry DUY NHẤT của trang Settings; ADR-37 chỉ thêm phần tử.
+2. Trang printers đọc 100% từ service ADR-36; không bản sao state.
+3. Default printer chỉ tồn tại ở `printSetup.printer` — Settings và Print dialog cùng đọc.
+4. Huỷ job không xoá file đã in.
+5. Luôn có đúng một printer mặc định.
+
+## Subsystem 37 — Printers & Scanners (ADR-37): **FROZEN** ✔
+- Verify suite `tests/tests-verify-printers.mjs`: **33/33 PASS, 0 pageerror**. Bao phủ 7 nhóm:
+  (A) entry vào registry hiện ở sidebar (7→8 trang, 7 trang cũ nguyên vẹn) và **Search tìm được**
+  bằng cả từ khoá phụ ("printer", "spooler"); (B) trang liệt kê 2 printer từ service, đúng một
+  Default, khớp `printSetup`, có empty-state hàng đợi; (C) Set as default đổi badge, persist, và
+  **Print dialog mở đúng printer mới** rồi đổi lại được; (D) hàng đợi hiện job THẬT (tên tài liệu,
+  printer, số trang, status done) và cộng dồn job thứ hai; (E) Cancel đổi đúng một job, job kia
+  nguyên, mất nút Cancel, **không xoá file đã in**, Clear queue về empty-state; (F) notification
+  "Print" có action "Open print queue"; (G) reload: trang + default sống, hàng đợi rỗng lại (state
+  phiên như Windows), các trang Settings khác vẫn render.
+- Regression (chỉ suite bị ảnh hưởng): ADR-36 Print **32/32** · ADR-31 Input **120/120** (Settings
+  keyboard nav + NC flyout) · xaudit identity/registry coherence **0 suspects** — 0 pageerror.
+- Screenshot proof: `docs/printers-adr37.png` — trang Printers & scanners với 2 printer, badge
+  Default, và Print queue chứa job "Untitled · Microsoft Print to PDF · 1 page · Done".
+- Known limits (không fake): (1) không thêm/gỡ printer ("Add device" là phần cứng — không có);
+  (2) không scanner thật (tên trang theo Windows nhưng máy quét ngoài phạm vi, không dựng UI giả);
+  (3) job không có tiến trình từng-trang (in xong ngay — printer ảo thật cũng gần như tức thời);
+  (4) hàng đợi không persist qua reload (Windows spooler có, nhưng ADR-26 chốt reload = reboot);
+  (5) chưa có cửa sổ queue riêng dạng app — queue nằm trong Settings (Win11 cũng mở panel này);
+  (6) "Let Windows manage my default printer" disabled có chủ đích.
+- OUT-OF-SCOPE: defect focus Notepad shortcut (PRE-EXISTING, ADR-14/31); DEP-1 multi-instance WM.
+
+## ADR-38 — Notepad keyboard ownership (window-level shortcuts)
+
+**Vì sao subsystem này là tiếp theo (tự chọn, không hỏi).** Quét lại sau khi ADR-37 FROZEN:
+
+| Ứng viên còn lại | Đánh giá | Kết luận |
+|---|---|---|
+| **Notepad mất phím tắt khi focus ở `.app-body`** | Defect THẬT, đã đo, phát hiện trong ADR-36 và ghi nợ đúng theo luật "không sửa việc không liên quan". Người dùng gặp mỗi khi đóng một dialog rồi bấm Ctrl+S/Ctrl+P/Ctrl+O | **CHỌN** |
+| Show more options / Add to Favorites / Options | Menu legacy Win10 hoặc trùng tính năng đã có | Bỏ |
+| Uninstall / Sign out | ADR-9/29 frozen (registry app · single-user) | Bỏ (cần supersede) |
+| New window (Notepad) | Chính là DEP-1 multi-instance | Bỏ (chờ quyết định) |
+
+⇒ Ưu tiên **defect đã chứng minh** hơn tính năng mới: đây là lỗi người dùng chạm phải, và là món
+nợ kỹ thuật do chính pass trước ghi ra. Sửa được **trong kiến trúc hiện tại** (không mở lại ADR).
+
+**Trạng thái trước (đo runtime, `probe-appkeys.mjs`).**
+
+| App | Phím | Focus ở `.app-body` | Focus ở control trong app |
+|---|---|---|---|
+| **Notepad** | `Ctrl+O` | **false — chết im lặng** | true |
+| Calculator | `7` | true | true |
+
+**Root cause (đo được).** `focusWin()` (ADR-31) đặt DOM focus vào `.app-body` của cửa sổ — đúng
+thiết kế. Nhưng Notepad gắn toàn bộ phím tắt vào **`ta.onkeydown`** (textarea) thay vì mức cửa sổ,
+trong khi Explorer gắn vào `el.onkeydown` (đúng). Hệ quả: click title bar, đóng dialog/menu, hay
+vừa `focusWin` xong ⇒ `Ctrl+S`/`Ctrl+O`/`Ctrl+P`/`Ctrl+F` **không chạy**, không báo lỗi.
+Calculator không dính vì gắn ở `root`.
+
+**Phạm vi dự kiến (Phase 1 sẽ chốt).** Nâng phím tắt của Notepad lên **mức cửa sổ** theo đúng
+pattern Explorer đã dùng (`el.tabIndex` + `el.onkeydown`), giữ nguyên `ta.onkeydown` cho phần
+thuộc về ô nhập (gõ chữ, Tab, clipboard trên selection). Không đổi UI, không thêm tính năng.
+
+**Ràng buộc.** ADR-14 (Notepad) và ADR-31 (Input) đều FROZEN — đây là sửa **implementation**, đúng
+tiền lệ "PRODUCTION AUDIT (3 lifecycle race)" đã ghi trong tài liệu này: *"KHÔNG tạo ADR mới nếu
+root cause là lỗi implementation"*. Ở đây vẫn mở ADR-38 vì nó thiết lập **contract quyền sở hữu
+bàn phím ở mức app** để các app sau tuân theo, nhưng KHÔNG sửa contract của ADR-31.
+
+**Decision (chốt sau Phase 1).**
+- **Tách hai lớp phím** trong Notepad: `npCommandKeys(e)` = LỆNH của app (Ctrl+S/Shift+S/O/N/P/F/H/G,
+  F3, Esc đóng find, Ctrl+±/0) gắn ở **mức cửa sổ** (`el.tabIndex=0` + `el.onkeydown`, đúng pattern
+  Explorer ADR-7 đã dùng); `ta.onkeydown` chỉ giữ việc **thuộc về caret/selection**
+  (Ctrl+C/Ctrl+X trên vùng chọn, F5 chèn timestamp) rồi vẫn gọi lại `npCommandKeys` để phím tắt
+  hoạt động khi đang gõ.
+- `el.onkeydown` bỏ qua khi `isTextEntry(e.target) && target !== ta` ⇒ ô nhập của find-bar tự xử
+  lý phím của nó, không bị cửa sổ cướp.
+- Giữ nguyên `e.stopPropagation()` ⇒ ADR-31 không đổi: cửa sổ vẫn sở hữu bàn phím, desktop không
+  nhận phím rơi, system shortcut (Win+E) vẫn xuyên qua.
+- Không đổi UI, không thêm phím mới, không đụng `focusWin()` (ADR-31 frozen) — sửa **phía app**,
+  đúng chỗ sai.
+
+**Invariants.**
+1. Lệnh của app phải chạy ở **mức cửa sổ**, không phụ thuộc control nào đang focus.
+2. Phím thuộc caret/selection ở lại textarea.
+3. Ô nhập lồng trong app (find bar) giữ quyền với phím của nó.
+4. Không đổi contract ADR-31 (window scope, stopPropagation, system pierce).
+
+## Subsystem 38 — Notepad keyboard ownership (ADR-38): **FROZEN** ✔
+- Verify suite `tests/tests-verify-npkeys.mjs`: **23/23 PASS, 0 pageerror**. Bao phủ:
+  (A) chính defect: Ctrl+O chạy khi focus ở `.app-body` VÀ ở textarea; buffer sạch thì mở đúng
+  file menu (buffer bẩn thì hiện guard "save changes?" — đúng ADR-14); (B) **5 phím tắt × 2 trạng
+  thái focus** (Ctrl+F/H/G/P/S) đều chạy; (C) Ctrl+= / Ctrl+- / Ctrl+0 zoom từ body focus;
+  (D) không cướp text entry: gõ chữ vẫn vào textarea, chữ thường không bị nuốt thành shortcut,
+  F5 vẫn chèn timestamp tại caret, Ctrl+C trên vùng chọn vẫn đẩy vào Clipboard Service (ADR-19);
+  (E) ADR-31 nguyên vẹn: Ctrl+A của desktop KHÔNG chạy khi Notepad giữ bàn phím, Win+E vẫn xuyên.
+- Regression (chỉ suite bị ảnh hưởng): Notepad save-guard **25/25** · ADR-31 Input **120/120** ·
+  ADR-36 Print **32/32** · ADR-32 Undo/Redo **33/33** — tất cả 0 pageerror.
+- **Bằng chứng before/after (cùng probe `probe-appkeys.mjs`)**: trước sửa
+  `notepad Ctrl+O (body focus) = false`, sau sửa `= true`; Calculator `= true` ở cả hai lần
+  (không dính vì vốn gắn ở `root`) ⇒ chứng minh sửa đúng chỗ, không đụng app khác.
+- **2 lỗi HARNESS trong chính suite này (tự bắt, sửa suite chứ không sửa sản phẩm)**:
+  (1) A1/A2 kỳ vọng `.w11ctx` nhưng buffer đang bẩn nên Notepad ĐÚNG khi hiện dialog guard trước
+  — đã nới assertion + thêm A3 chạy trên buffer sạch; (2) D4 đọc sai tên field clipboard
+  (`text/preview`) trong khi entry thật là `{label,data}`.
+- Known limits (không fake): (1) chỉ sửa **Notepad** — app khác đã đo và KHÔNG dính
+  (Calculator gắn ở `root`; Terminal/Edge/VS Code/Task Manager có ô nhập riêng luôn giữ focus);
+  (2) chưa có kiểm tra tự động toàn hệ "mọi app phải gắn phím ở mức cửa sổ" — sẽ là audit riêng
+  nếu thêm app mới; (3) không thêm phím tắt mới cho Notepad (Ctrl+Shift+N vẫn là DEP-1).
+- OUT-OF-SCOPE: DEP-1 multi-instance WM; "Show more options" legacy.
+
+## ADR-39 — Explorer View options: Hidden items & File name extensions
+
+**Vì sao subsystem này là tiếp theo (tự chọn, không hỏi).** Quét lại sau ADR-38: các
+`disabled:true` còn lại đều là legacy Win10 ("Show more options", "Options" = Folder Options),
+trùng tính năng đã có ("Add to Favorites" ↔ Quick access), hoặc bị ADR frozen chặn
+(Uninstall/Sign out — ADR-9/29) hoặc chính là DEP-1 ("New window"). Đổi hướng: quét **hành vi
+Windows còn thiếu** thay vì nhãn stub. Kết quả: `View > Show` chỉ có Preview/Details pane —
+thiếu **hai toggle cốt lõi mà mọi bản Windows đều có**: `Hidden items` và `File name extensions`.
+Đây là capability thật, người dùng dùng thường xuyên, và thuần additive.
+
+**Trạng thái trước (đo runtime, `probe-viewopts.mjs`).**
+
+| Đo | Kết quả |
+|---|---|
+| `View` menu | Large icons \| Medium icons \| Tiles \| Details \| Show |
+| `View > Show` | Preview pane \| Details pane |
+| Có "Hidden items" | **false** |
+| Có "File name extensions" | **false** |
+| Entry gắn cờ `hidden` trong fs | **`[]`** (chưa tồn tại khái niệm) |
+| Tên file hiển thị | luôn kèm đuôi (`notes.txt`) — không tắt được |
+
+**Decision.**
+- Hai toggle vào đúng `View > Show` (submenu sẵn có), persist qua `uiSet` như `filesView`/`expPane`.
+- **`hidden` là thuộc tính THẬT của entry fs** (field additive, entry cũ không có = không ẩn),
+  đúng pattern `zip` của ADR-35. Filter áp ở **một chỗ** trong đường dựng danh sách Explorer.
+- File `sys` (msedge.exe… — ADR-2) vốn đã bị loại khỏi danh sách; ADR-39 KHÔNG đổi hành vi đó.
+- Ẩn đuôi = **chỉ đổi hiển thị**; `f.name` trong store GIỮ NGUYÊN đuôi ⇒ rename/search/association
+  (ADR-7/21/22) không bị ảnh hưởng. Rename khi đang ẩn đuôi phải **giữ lại đuôi cũ** (Windows).
+- Properties/Recycle Bin/Search hiển thị tên đầy đủ (Windows cũng vậy) — không lan filter ra ngoài.
+
+**Invariants.**
+1. `hidden` chỉ ảnh hưởng HIỂN THỊ danh sách Explorer, không ảnh hưởng fs thật.
+2. Ẩn đuôi không bao giờ đổi `f.name` trong store.
+3. Rename khi ẩn đuôi giữ nguyên đuôi gốc.
+4. Hai toggle persist và đọc từ MỘT nguồn (`uiGet`), mọi surface Explorer dùng chung.
+
+## Subsystem 39 — Explorer View options (ADR-39): **FROZEN** ✔
+- Verify suite `tests/tests-verify-viewopts.mjs`: **22/22 PASS, 0 pageerror**. Bao phủ 5 nhóm:
+  (A) `View > Show` có đủ 2 toggle mới, 2 toggle pane cũ nguyên vẹn; (B) Hidden items: `desktop.ini`
+  và dot-file `.env` ẩn mặc định, bật lên hiện đủ, file thường không đổi, menu tick đúng trạng thái;
+  (C) File name extensions: tắt thì list hiện `notes` nhưng **store vẫn `notes.txt`** (display-only),
+  dot-file không bị cắt sai; (D) **rename khi ẩn đuôi**: ô nhập hiện `notes`, gõ `renamed-notes` →
+  store thành `renamed-notes.txt`, KHÔNG sinh file mất đuôi; (E) cả hai setting sống qua reload,
+  bật/tắt lại round-trip đúng, Properties vẫn báo tên đầy đủ.
+- Regression (chỉ suite bị ảnh hưởng): xaudit coherence (fs↔Explorer↔Desktop↔Bin↔Search)
+  **0 suspects** · ADR-32 Undo/Redo **33/33** (đường rename) · ADR-35 ZIP **35/35** (đọc row
+  Explorer) · ADR-33 Menu accelerator **27/27** (submenu View đổi) — tất cả 0 pageerror.
+- **2 lỗi HARNESS tự bắt (sửa suite, không sửa sản phẩm)**: (1) B7 dò tick bằng `.check`/ký tự `✓`
+  trong khi engine render tick bằng **SVG `fi('check')` trong `.ctx-ico`** (desktop.js:5062) — đã
+  so khớp đúng path lấy TỪ `fluent.js` thay vì đoán; (2) E1 kỳ vọng thấy `desktop.ini` trong khi
+  toggle đuôi đang TẮT nên hiển thị đúng là `desktop` — assertion sai, không phải sản phẩm sai.
+- Screenshot proof: `docs/viewopts-adr39.png` — `View > Show` với **Hidden items** và
+  **File name extensions** đều tick, `desktop.ini` hiện trong danh sách (3 items).
+- Known limits (không fake): (1) `hidden` suy từ **thuộc tính `f.hidden` + quy ước shell**
+  (`desktop.ini`/`Thumbs.db`/`ntuser.dat`/tên bắt đầu bằng `.`) — không có bảng attribute NTFS
+  thật, và KHÔNG sửa `state.js` (frozen) để seed cờ giả; (2) chưa có "Hidden items" cho **Desktop**
+  (Desktop Shell ADR-1 frozen — chỉ Explorer); (3) không có checkbox "Hide protected operating
+  system files" (Folder Options legacy); (4) file `sys` (msedge.exe…) vẫn luôn ẩn theo ADR-2, không
+  đổi hành vi; (5) ẩn đuôi không áp cho Search results / Properties / Recycle Bin — Windows cũng
+  hiện tên đầy đủ ở các surface đó.
+- OUT-OF-SCOPE: Folder Options dialog ("Options" vẫn disabled — legacy Win10); DEP-1 multi-instance.
+
+## ADR-40 — Explorer Tabs (Win11 22H2)
+
+**Vì sao subsystem này là tiếp theo (tự chọn, không hỏi).** Quét lại sau ADR-39: stub còn lại đều
+legacy/bị ADR frozen chặn. Chuyển sang so sánh **tính năng Windows 11 thật vs hệ hiện có**: Edge,
+Terminal, VS Code đều đã có tab; **Explorer thì không** — trong khi tab Explorer là tính năng
+*flagship* của Win11 22H2 và là thứ người dùng thấy ngay. Đây là capability lớn nhất còn thiếu.
+
+**Trạng thái trước (đo runtime, `probe-exptabs.mjs`).**
+
+| Đo | Kết quả |
+|---|---|
+| Explorer có tab strip | **false** |
+| `Ctrl+T` tạo tab | **0 tab** |
+| Ctx menu folder có "Open in new tab" | **false** |
+| Edge/Terminal/VS Code có tab | true (đã có sẵn) |
+
+**Decision.**
+- **Tab = danh sách đường dẫn + chỉ số active**, KHÔNG phải nhiều cửa sổ ⇒ **không đụng DEP-1**
+  (WM vẫn `Map<appId>`; đây là state trong app, đúng như Edge/Terminal đã làm).
+- `expTabs: [{dir, back[], fwd[]}]` — mỗi tab mang **lịch sử điều hướng riêng** (Windows: Back/Fwd
+  theo từng tab). `filesDir`/`navBack`/`navFwd` hiện có trở thành **view của tab active** (sync hai
+  chiều tại một chỗ) ⇒ mọi code Explorer cũ chạy nguyên, không phải refactor.
+- Tab strip chỉ hiện khi **≥2 tab** (đúng Win11: một tab thì ẩn thanh).
+- Bàn phím Windows: `Ctrl+T` tab mới · `Ctrl+W` đóng tab (tab cuối → đóng cửa sổ) ·
+  `Ctrl+Tab`/`Ctrl+Shift+Tab` xoay vòng · `Ctrl+1..8` nhảy tab.
+- Ctx menu folder + sidebar: **"Open in new tab"**.
+- Persist qua `uiSet('expTabs')` như mọi state Explorer khác (ADR-26: reload = reboot nên chỉ
+  khôi phục khi mở lại app trong cùng phiên — giữ đúng semantics `filesDir` đang có).
+
+**Invariants.**
+1. Tabs là state TRONG app Explorer; WM/ADR-3 không đổi (không phải multi-window).
+2. `filesDir`/`navBack`/`navFwd` luôn phản chiếu tab active — một cửa đồng bộ duy nhất.
+3. Mỗi tab giữ lịch sử Back/Fwd riêng.
+4. Đóng tab cuối cùng = đóng cửa sổ Explorer (đúng Windows).
+5. Thanh tab ẩn khi chỉ có 1 tab.
+
+## Subsystem 40 — Explorer Tabs (ADR-40): **FROZEN** ✔
+- Verify suite `tests/tests-verify-exptabs.mjs`: **30/30 PASS, 0 pageerror**. Bao phủ 7 nhóm:
+  (A) một tab ⇒ KHÔNG hiện thanh (đúng Win11), Explorer vẫn đúng 1 cửa sổ; (B) `Ctrl+T` tạo tab,
+  tab mới active, **vẫn chỉ MỘT cửa sổ** ⇒ DEP-1 không bị đụng; (C) mỗi tab điều hướng độc lập,
+  `Ctrl+1`/`Ctrl+2` đổi tab và breadcrumb đi theo, **back-stack riêng từng tab** (đo trong state
+  persist: tab 2 có `back:["Home"]`, tab 1 rỗng); (D) `Ctrl+Tab`/`Ctrl+Shift+Tab` xoay vòng 2 chiều;
+  (E) menu chuột phải folder có **"Open in new tab"** và mở thật; (F) `Ctrl+W` đóng tab, thanh ẩn
+  lại khi còn 1 tab, **`Ctrl+W` ở tab cuối đóng CỬA SỔ** (đúng Windows); (G) tab + tab active sống
+  qua reload, `expTabs` hỏng kiểu ⇒ Explorer vẫn mở, fallback 1 tab.
+- Regression (chỉ suite bị ảnh hưởng): xaudit coherence **0 suspects** · ADR-39 View options
+  **22/22** · ADR-32 Undo/Redo **33/33** · ADR-35 ZIP **35/35** · ADR-31 Input **120/120** —
+  tất cả 0 pageerror.
+- **1 bug THẬT tự bắt trong lúc implement (đo, không đoán)**: `Ctrl+1` im lặng không chạy.
+  Truy tới gốc: `renderFiles` gắn **`el.onkeydown` HAI lần** — bản rút gọn cho mọi view (dòng
+  ~6852) rồi bản đầy đủ cho view có danh sách file (~7247) **ghi đè** lên. Nhánh tab đặt ở bản đầu
+  bị mất. Chứng minh bằng trace: sự kiện tới `.app-body` với `defaultPrevented=false`, click tab
+  thì đổi được `active` còn phím thì không. Fix: tách `expTabKeys(e)` dùng chung, gọi ở **cả hai**
+  handler. (Ghi nhận: đây là bẫy sẵn có của Explorer — mọi phím thêm sau này phải vào cả hai.)
+- **1 lỗi HARNESS tự bắt**: F1 đếm phần tử `.exp-tab` trong DOM, nhưng thanh **ẩn khi còn 1 tab**
+  nên `2 → 1` hiện ra thành `2 → 0`. Đã đổi sang đo model persist (nguồn sự thật).
+- Screenshot proof: `docs/exptabs-adr40.png` — 3 tab (Documents · **Pictures** active · Downloads),
+  nút `+`, nút đóng trên tab active, nội dung đúng tab đang chọn.
+- Known limits (không fake): (1) **không kéo-thả sắp xếp tab** và không kéo tab ra thành cửa sổ
+  riêng (Win11 có — tách cửa sổ chính là DEP-1 multi-instance, ngoài phạm vi); (2) không kéo file
+  thả lên tab để move/copy; (3) không "Duplicate tab" (Win11 có; chưa thêm để giữ pass tối thiểu);
+  (4) `Ctrl+9` (tab cuối) chưa có — chỉ `Ctrl+1..8`; (5) tab chỉ có ở Explorer, các app khác giữ
+  nguyên mô hình tab riêng của chúng (Edge/Terminal/VS Code đã có sẵn).
+- OUT-OF-SCOPE: DEP-1 multi-instance WM (tab KHÔNG giải quyết và cũng không cản); Folder Options.
+
+## ADR-41 — Desktop keyboard parity (Alt+Enter, Ctrl+Shift+N)
+
+**Vì sao subsystem này là tiếp theo (tự chọn, không hỏi).** Quét runtime lần này KHÔNG dựa vào
+grep nhãn stub nữa mà **đo hành vi thật**. Kết quả loại bỏ được 3 nghi ngờ sai và tìm ra 2 lỗ hổng
+thật:
+
+| Nghi ngờ | Đo được | Kết luận |
+|---|---|---|
+| Kéo cửa sổ sang mép TRÁI không snap | **Snap ĐÚNG** (713px = đúng nửa 1425px) — probe trước sai vì `screenEl` lệch 7px so với trang | Không phải bug (harness) |
+| Alt+Enter trong Explorer hỏng | **Chạy đúng** — probe trước bấm Escape làm mất selection | Không phải bug (harness) |
+| Desktop F2 rename hỏng | **Chạy đúng** trên FILE — probe trước chọn icon APP (F2 chỉ áp cho file, đúng Windows) | Không phải bug (harness) |
+| **Desktop `Alt+Enter`** | **false** — không mở Properties | **GAP THẬT** |
+| **Desktop `Ctrl+Shift+N`** | **false** — không tạo folder mới | **GAP THẬT** |
+
+Explorer đã có cả hai (`altKey && Enter` dòng ~7271; `Ctrl+Shift+N` dòng ~7344) nhưng **Desktop
+thì không** — cùng một shell, hai hành vi lệch nhau. Đây là lỗi *parity* thật, người dùng chạm
+hằng ngày, và sửa được trong kiến trúc hiện tại (thêm nhánh vào `deskKeyHandler` sẵn có).
+
+**Trạng thái trước (đo runtime, `probe-deskkeys.mjs`).**
+
+| Phím trên Desktop | Kết quả |
+|---|---|
+| `Ctrl+A` chọn tất cả | true |
+| `F5` refresh | true |
+| `F2` rename (trên file) | true |
+| **`Alt+Enter` Properties** | **false** |
+| **`Ctrl+Shift+N` New folder** | **false** |
+
+**Decision.**
+- Thêm đúng **hai nhánh** vào `deskKeyHandler` (ADR-1 Desktop Shell) — cửa xử lý phím desktop DUY
+  NHẤT đã tồn tại, không tạo handler mới, không đụng ADR-31.
+- `Alt+Enter` dùng lại `showProperties()` (Explorer/Desktop chung một dialog) — với icon app thì
+  dùng đúng nhánh Properties của app như menu chuột phải đã làm, không nhân bản logic.
+- `Ctrl+Shift+N` gọi thẳng `newEntry('Desktop', 'folder')` — cùng hàm Explorer dùng ⇒ tự có Undo
+  (ADR-32) và inline-rename ngay sau khi tạo (hành vi Windows đã có sẵn trong `newEntry`).
+
+**Invariants.**
+1. Không tạo handler phím mới cho desktop — chỉ mở rộng `deskKeyHandler`.
+2. Properties/New folder dùng CHUNG hàm với Explorer, không nhân bản.
+3. Không đổi contract ADR-31 (popup/menu vẫn sở hữu phím trước desktop).
+
+## Subsystem 41 — Desktop keyboard parity (ADR-41): **FROZEN** ✔
+- Verify suite `tests/tests-verify-deskkeys.mjs`: **17/17 PASS, 0 pageerror**. Bao phủ 5 nhóm:
+  (A) `Ctrl+Shift+N` tạo folder THẬT trên Desktop, tên "New folder" đúng Windows, vào **thẳng
+  inline rename**, và `Ctrl+Z` gỡ được; (B) `Alt+Enter` trên FILE mở Properties đúng file;
+  (C) `Alt+Enter` trên icon APP mở Properties của app, riêng Recycle Bin mở dialog settings riêng
+  của nó (ADR-20); (D) **parity**: Explorer `Alt+Enter` và `Ctrl+Shift+N` vẫn chạy nguyên;
+  (E) ADR-31 nguyên vẹn: Start mở thì phím desktop KHÔNG chạy (popup sở hữu bàn phím), đóng Start
+  thì chạy lại.
+- Regression (chỉ suite bị ảnh hưởng): ADR-32 Undo/Redo **33/33** · ADR-31 Input **120/120** ·
+  xaudit coherence **0 suspects** · ADR-40 Explorer Tabs **30/30** — tất cả 0 pageerror.
+- **1 bug THẬT tự bắt khi implement (đo, không đoán)**: lần đầu tôi gọi `newEntry('Desktop',…)` —
+  hàm của **Explorer**. Nó set biến `renaming` (chỉ Explorer dùng) rồi `refreshFilesWin()`, nên
+  trên Desktop biến `renaming` **kẹt** và làm CHẾT mọi phím desktop sau đó (đo được: `Ctrl+Z` và
+  `Alt+Enter` đều ngừng hoạt động, suite tụt còn 7/17). Fix: dùng `newFileOnDesk('folder')` —
+  hàm desktop-native mà chính menu chuột phải "New > Folder" đang dùng.
+- **1 lỗ hổng PHÁT SINH được vá luôn (thuộc đúng subsystem này)**: `newFileOnDesk` **không hề
+  `pushUndo`** ⇒ "New > Folder" từ menu chuột phải desktop trước nay KHÔNG undo được, trong khi
+  Explorer thì có. Đã thêm `pushUndo({type:'new', dir:'Desktop'})` tại đúng một điểm tạo.
+- Known limits (không fake): (1) chỉ thêm 2 phím còn thiếu — không thêm phím Windows chưa có ở cả
+  hai surface; (2) `Alt+Enter` trên **nhiều** selection chỉ mở Properties khi chọn đúng 1 mục
+  (Windows mở nhiều dialog — không nhân bản dialog vì gây rác màn hình); (3) Properties của icon
+  app vẫn là dialog rút gọn theo ADR-4, không phải tab Shortcut/Compatibility đầy đủ.
+- OUT-OF-SCOPE: DEP-1 multi-instance WM; "Show more options" legacy Win10.
+
+## ADR-42 — Lock screen: Enter signs in
+
+**Vì sao subsystem này là tiếp theo (tự chọn, không hỏi).** Quét runtime lần 3 (probe-gaps4 +
+probe-lock). Lại loại được 3 nghi ngờ SAI trước khi kết luận:
+
+| Nghi ngờ | Đo được | Kết luận |
+|---|---|---|
+| Quick Settings không mở | **Mở đúng** (có slider + tile Wi-Fi/Ethernet/Night light) — probe trước dùng sai selector, QS mở bằng `.tray-block` | Không phải bug |
+| `Win+L` không khóa | **Khóa đúng** qua fallback `Ctrl+Alt+L` (ADR-31 đã ghi: trình duyệt nuốt Win+L thật) | Không phải bug |
+| Lock screen thiếu ô mật khẩu | **Đúng thiết kế** — ADR-12 ghi "Sign-in options: not configured"; Windows máy không đặt mật khẩu cũng chỉ có nút Sign in | Không phải bug |
+| **`Enter` trên login pane không đăng nhập** | **false** | **GAP THẬT** |
+
+Trên Windows, ở màn login bấm **Enter** là đăng nhập (kể cả tài khoản không mật khẩu). Ở đây phải
+bấm chuột vào nút "Sign in" — bàn phím đi vào ngõ cụt. Đây là lỗ hổng nhỏ nhưng thật, và là mục
+giá trị cao nhất còn lại đo được; sửa nằm gọn trong `powerLock()` (ADR-29 Power Management).
+
+**Trạng thái trước (đo runtime, `probe-lock.mjs`).**
+
+| Hành vi | Kết quả |
+|---|---|
+| Khóa được | true |
+| Vào màn hình đồng hồ trước (không phải login) | true |
+| Phím bất kỳ mở login pane | true |
+| **`Enter` đăng nhập** | **false** |
+| `Space` mở login pane | true |
+| `Escape` KHÔNG mở khóa (an toàn) | true |
+| Nút "Sign in" hoạt động | true |
+
+**Decision.**
+- Mở rộng đúng handler raw đã có (`el.__rawKey = inputRawKey('lock', …)`): nếu **đang ở login
+  pane** và phím là `Enter` (hoặc `NumpadEnter`) ⇒ gọi `powerUnlock()`; nếu **chưa** ở login pane
+  thì giữ nguyên hành vi cũ (phím bất kỳ mở pane).
+- KHÔNG thêm ô mật khẩu (ADR-12 đã chốt sign-in chưa cấu hình — thêm là fake bảo mật).
+- `Escape` vẫn KHÔNG mở khóa (đúng Windows).
+- Không đụng scope 'lock' của ADR-31: màn khóa vẫn sở hữu bàn phím tuyệt đối.
+
+**Invariants.**
+1. Màn khóa vẫn là scope ưu tiên cao nhất (ADR-31) — không phím hệ thống nào xuyên qua.
+2. `Enter` chỉ đăng nhập KHI đã ở login pane; ở màn đồng hồ nó chỉ mở pane.
+3. `Escape` không bao giờ mở khóa.
+4. Không thêm cơ chế xác thực giả.
+
+## Subsystem 42 — Lock screen Enter-to-sign-in (ADR-42): **FROZEN** ✔
+- Verify suite `tests/tests-verify-lockkeys.mjs`: **22/22 PASS, 0 pageerror**. Bao phủ 5 nhóm:
+  (A) Enter **thứ nhất** chỉ mở login pane (không đăng nhập mù), Enter **thứ hai** đăng nhập thật,
+  desktop dùng lại được; (B) Space mở pane nhưng KHÔNG đăng nhập, `Escape` **không bao giờ** mở
+  khóa, phím chữ không mở khóa, nút "Sign in" vẫn chạy; (C) phím bất kỳ mở pane rồi Enter đăng
+  nhập; (D) **ADR-31 nguyên vẹn**: sau màn khóa, `Ctrl+Esc` không mở Start, `Win+E` không mở
+  Explorer, `Win+V` không mở clipboard — vẫn khóa; (E) 3 vòng khóa/mở không rò `.lock-screen`,
+  shell vẫn phản hồi, Start hoạt động lại sau khi mở khóa.
+- Regression (chỉ suite bị ảnh hưởng): ADR-31 Input **121/121** · Fault tolerance **53/53** —
+  0 pageerror.
+- **1 assertion CŨ phải cập nhật (không phải regression sản phẩm)**: `verify-input` có dòng
+  *"LOCK: a key press reveals the login pane"* bấm `Enter` để kiểm tra pane hiện ra. Nhưng ở thời
+  điểm đó pane **đã** hiện (do các phím thử phía trên), nên với ADR-42 thì `Enter` **đăng nhập** —
+  đúng hành vi mới. Đã tách thành 2 assertion: kiểm tra pane đã hiện, rồi kiểm tra Enter đăng nhập.
+  Suite tăng 120 → **121** mục.
+- **3 nghi ngờ SAI bị loại trước khi chọn ADR** (ghi lại để không lặp): Quick Settings "không mở"
+  (thực ra mở bằng `.tray-block`, probe sai selector); `Win+L` "không khóa" (thực ra khóa qua
+  fallback `Ctrl+Alt+L` mà ADR-31 đã ghi); lock screen "thiếu ô mật khẩu" (đúng thiết kế ADR-12:
+  sign-in chưa cấu hình — thêm ô mật khẩu giả là fake bảo mật).
+- Known limits (không fake): (1) **không có xác thực thật** — không mật khẩu/PIN/Hello, đúng
+  ADR-12 "Sign-in options: not configured"; Enter chỉ thay cú click "Sign in"; (2) không có
+  nút Power/Ease-of-access ở góc màn khóa (Windows có); (3) không hiện thông báo trên màn khóa
+  (Windows cho phép cấu hình — mặc định tắt).
+- OUT-OF-SCOPE: DEP-1 multi-instance WM; xác thực/tài khoản nhiều người dùng (ADR-29 chốt máy
+  single-user).
+
+## ADR-43 — Calculator keyboard ownership (window-level)
+
+**Vì sao subsystem này là tiếp theo (tự chọn, không hỏi).** Quét runtime #4 trên tầng ứng dụng.
+Loại được 5 nghi ngờ đúng-sẵn (dblclick titlebar maximize ✔, jump list ✔ có Pin/Unpin ✔, Task
+Manager liệt kê app ✔ và có End task ✔) và tìm ra **1 gap thật**: bấm số trên **Calculator không
+ăn** khi cửa sổ vừa được focus.
+
+**Trạng thái trước (đo runtime, `dbg-calc.mjs`).**
+
+| Đo | Kết quả |
+|---|---|
+| Focus ở `.app-body` (đúng thứ `focusWin` để lại) rồi gõ `7 * 8 Enter` | **không đổi gì** |
+| Sau khi ép `#calcRoot.focus()` rồi gõ `5 + 5 Enter` | **`5 + 5 =` → `10`** ✔ |
+
+**Root cause.** Giống hệt lớp lỗi ADR-38 (Notepad): Calculator gắn toàn bộ phím ở
+**`root.onkeydown`** (`#calcRoot`) và trông chờ `setTimeout(() => root.focus(), 30)`. Nhưng
+`focusWin()` (ADR-31) đặt DOM focus vào `.app-body` **sau** đó (và mỗi lần click title bar /
+đóng dialog / Alt+Tab), nên phím rơi vào `.app-body` — không handler nào nhận. `el.onclick =
+() => root.focus()` chỉ cứu được trường hợp click vào thân app.
+
+**Decision.**
+- Áp **đúng pattern đã freeze ở ADR-38**: tách phần xử lý phím thành `calcKeys(e)` dùng chung, gắn
+  ở **mức cửa sổ** (`el.onkeydown`) — chạy bất kể `.app-body` hay `#calcRoot` đang giữ focus.
+- GIỮ `root.onkeydown` (gọi cùng `calcKeys`) để không đổi hành vi khi root thật sự có focus, và
+  giữ `root.focus()` sẵn có (không đụng ADR-31, không sửa `focusWin`).
+- Bỏ qua khi đang gõ trong ô nhập lồng bên trong app (không có ở Calculator hiện tại nhưng giữ
+  guard cho đồng nhất với ADR-38).
+
+**Invariants.**
+1. Lệnh phím của app chạy ở mức cửa sổ, không phụ thuộc control nào đang focus (chung với ADR-38).
+2. Không sửa `focusWin`/ADR-31; sửa phía app.
+3. Không thêm phím mới cho Calculator — chỉ làm phím sẵn có hoạt động đúng nơi.
+
+## Subsystem 43 — Calculator keyboard ownership (ADR-43): **FROZEN** ✔
+- Verify suite `tests/tests-verify-calckeys.mjs`: **16/16 PASS, 0 pageerror**. Bao phủ 5 nhóm:
+  (A) chính defect — focus ở `.app-body` vẫn tính được `7×8=56`, `9−4=5`; (B) focus ở `#calcRoot`
+  không regression (`5+5=10`, `6÷3=2`); (C) toàn bộ key map từ window focus: dồn chữ số,
+  Backspace, clear, số thập phân `8.5+1.5=10`, `q`=x², `r`=1/x; (D) `Ctrl+C` đẩy kết quả vào
+  Clipboard Service (ADR-19); (E) ADR-31 nguyên vẹn: `Ctrl+A` của desktop không chạy, `Win+E` vẫn
+  xuyên, và **phím vẫn chạy sau khi một cửa sổ khác đóng** (đúng kịch bản sinh ra bug).
+- Regression (chỉ suite bị ảnh hưởng): ADR-31 Input **121/121** · ADR-38 Notepad keys **23/23** ·
+  audit-fixes (lifecycle) **31/31** — 0 pageerror.
+- **Bằng chứng before/after (cùng probe `dbg-calc.mjs`)**: trước — focus `.app-body` gõ `7*8=`
+  màn hình **không đổi**; ép `#calcRoot.focus()` thì `5+5=10` chạy. Sau — `.app-body` focus cho
+  `7 × 8 = 56` ngay.
+- **1 defect PRE-EXISTING khác được chứng minh rồi KHÔNG sửa (ngoài phạm vi)**: `Escape` (map sang
+  nút `C`) không bao giờ tới Calculator vì ADR-31 đăng ký `window.escOwned` **nuốt Escape** ở scope
+  `window` để Esc không rơi xuống app.js. Kiểm chứng trên **bản pre-ADR-43**: mapping `'Escape':'C'`
+  đã tồn tại và vẫn vô tác dụng kể cả khi `#calcRoot` giữ focus ⇒ thuộc ADR-31/ADR-15, không phải
+  regression của pass này. Suite dùng nút `C` (cùng code path) và ghi rõ lý do.
+- **1 lỗi HARNESS tự bắt**: `out()` quét "text node số cuối cùng" nên đọc trúng mục **History**
+  và báo giá trị cũ (`56`) mãi ⇒ 10 test fail giả. Màn hình sống là `.calc-val` trong `.calc-out`.
+- Known limits (không fake): (1) `Escape` vẫn không clear (xem trên — thuộc ADR-31); (2) không
+  thêm phím mới cho Calculator (Scientific/Programmer vẫn ngoài phạm vi ADR-15); (3) mới sửa
+  Calculator — Photos/VS Code/Terminal/Edge đều có ô nhập riêng luôn giữ focus nên không dính
+  (đã đo ở ADR-38), nhưng **chưa có audit tự động** bắt buộc mọi app tương lai gắn phím ở mức cửa sổ.
+- OUT-OF-SCOPE: `window.escOwned` (ADR-31 frozen); DEP-1 multi-instance WM.
+
+## ADR-44 — App keyboard ownership: hoàn tất cho MỌI app (Terminal · VS Code · Photos)
+
+**Vì sao subsystem này là tiếp theo (tự chọn, không hỏi).** Cùng một lớp lỗi đã cắn **hai lần**
+(ADR-38 Notepad, ADR-43 Calculator). Thay vì chờ nó cắn lần thứ ba, quét **toàn bộ app** bằng
+kiểm tra HÀNH VI (không phải grep): mở app, đặt focus đúng thứ `focusWin()` để lại (`.app-body`),
+rồi bấm phím đặc trưng của app.
+
+**Trạng thái trước (đo runtime, `probe-allkeys2.mjs` — focus CHỈ ở `.app-body`).**
+
+| App | Phím đặc trưng | Kết quả |
+|---|---|---|
+| **Terminal** | gõ `echo hi` | **false — chữ không vào prompt** |
+| **VS Code** | `Ctrl+P` (Quick Open) | **false** |
+| **Photos** | `→` (ảnh kế) | **false** |
+| Settings | `↓` (sidebar) | true ✔ |
+| Edge | — | đã ở window-level ✔ |
+| Notepad / Calculator | — | đã sửa ở ADR-38 / ADR-43 ✔ |
+
+**Root cause (chung).** `focusWin()` (ADR-31) đặt DOM focus vào `.app-body`. App nào gắn phím vào
+**control bên trong** (`input` của Terminal, `.ide` của VS Code, `stage` của Photos) thì phím rơi
+vào `.app-body` — không handler nào nhận, **chết im lặng**, không lỗi.
+
+**Decision.**
+- Áp **đúng pattern đã freeze** ở ADR-38/43 cho 3 app còn lại: giữ nguyên handler ở control trong,
+  thêm cầu nối ở **mức cửa sổ** (`el.onkeydown`) chuyển tiếp phím cho control đó.
+- **Terminal**: `.app-body` nhận phím ⇒ `input.focus()` rồi để DOM tự xử lý (không tự chèn ký tự,
+  tránh nhân đôi). Đây là hành vi Windows Terminal: click bất kỳ đâu trong cửa sổ là gõ được.
+- **VS Code**: chuyển tiếp sang `.ide` (handler sẵn có) bằng cách focus rồi re-dispatch.
+- **Photos**: chuyển tiếp sang `stage`.
+- KHÔNG sửa `focusWin`/ADR-31, KHÔNG thêm phím mới, KHÔNG đổi UI.
+
+**Invariants.**
+1. Mọi app: phím đặc trưng phải chạy khi cửa sổ được focus, bất kể control nào giữ DOM focus.
+2. Không nhân đôi ký tự: cầu nối chỉ **chuyển focus + re-dispatch**, không tự xử lý logic.
+3. Không đụng ADR-31 (`stopPropagation`, system pierce, scope) — sửa phía app.
+
+## Subsystem 44 — App keyboard ownership hoàn tất (ADR-44): **FROZEN** ✔
+- Verify suite `tests/tests-verify-appkeys.mjs`: **17/17 PASS, 0 pageerror** (chạy 2 lần liên tiếp
+  đều 17/17). Bao phủ 6 nhóm: (A) **Terminal** — phím đầu chuyển focus vào prompt, gõ trọn câu
+  `echo hello`, Enter chạy lệnh thật; (B) **Photos** — mở ảnh rồi phím mũi tên tới được stage
+  (grid view chưa có `#phStage`, đúng thiết kế); (C) **VS Code** — `Ctrl+P` mở Quick Open và focus
+  vào ô palette; (D) **không regression** app đã sửa trước: Notepad `Ctrl+P` (ADR-38), Calculator
+  `9×9=81` (ADR-43); (E) **không nhân đôi ký tự**: `x`,`y` ra đúng `xy`, gõ tiếp khi prompt đã có
+  focus ra `xyz`; (F) ADR-31 nguyên vẹn: `Ctrl+A` desktop không chạy, `Win+E` vẫn xuyên.
+- Regression: ADR-31 Input **121/121** · ADR-43 Calculator **16/16** · ADR-38 Notepad **23/23** ·
+  stress lifecycle **0 suspects** (không rò listener/DOM dù thêm handler mỗi lần render) —
+  0 pageerror.
+- Kiến trúc: một helper dùng chung **`appKeyBridge(el, getTarget)`** — chỉ **chuyển focus +
+  phát lại** `KeyboardEvent` cho control đích, KHÔNG tự xử lý logic phím ⇒ không nhân đôi ký tự,
+  không phải chép lại bảng phím của từng app. Ba call-site: Terminal `#wtIn`, Photos `#phStage`,
+  VS Code `.ide`. Edge và Settings vốn đã ở mức cửa sổ (đo được) nên KHÔNG đụng vào.
+- **3 lỗi HARNESS tự bắt (sửa suite, không sửa sản phẩm)**: (1) prompt Terminal là `<input>` nên
+  chữ nằm ở `.value`, không có trong `textContent` ⇒ assertion đọc nhầm; (2) Photos mở ở **grid
+  view**, `#phStage` chỉ tồn tại trong **viewer** ⇒ phải mở ảnh trước; (3) VS Code mount editor
+  **bất đồng bộ**, bấm `Ctrl+P` quá sớm thì `.ide` bị re-render và mất focus vừa đặt ⇒ chờ `.ide`
+  ổn định (pass standalone nhưng flaky khi chạy nối tiếp — truy tới gốc thay vì gọi là flake).
+- Known limits (không fake): (1) cầu nối kích hoạt ở **phím đầu tiên** — đúng như click vào app
+  rồi mới gõ trên Windows; (2) Photos ở grid view không có phím mũi tên (Windows Photos có lưới
+  điều hướng — thuộc ADR-16, chưa làm); (3) chưa có **audit tự động** bắt buộc app mới phải gắn
+  phím ở mức cửa sổ — hiện dựa vào suite này liệt kê từng app.
+- OUT-OF-SCOPE: `window.escOwned` nuốt Escape (ADR-31 frozen, đã ghi ở ADR-43); DEP-1.
+
+## ADR-45 — Win+Z: Snap Layouts shortcut
+
+**Vì sao subsystem này là tiếp theo (tự chọn, không hỏi).** Quét runtime #5 và #6 xác nhận phần
+filesystem/Explorer/Terminal/Task Manager đều **đã đúng** (5/5 và 6/8 mục pass; 2 mục fail hoá ra
+là **lỗi harness**: Task Manager row là `.tmp-row` nên probe không chọn được hàng ⇒ nút End task
+vẫn disabled; `mkdir` thất bại vì probe dùng lại tên đã tồn tại và `C:\Users\user` vốn read-only —
+cả hai đã ghi vào `tests/README.md`, KHÔNG sửa sản phẩm). Quét tiếp bảng phím Windows: hệ đã có
+Win+E/I/S/D/M/A/N/X/L/V/Tab/Ctrl+D/Ctrl+←→/Ctrl+F4 nhưng **thiếu `Win+Z`** — shortcut *flagship*
+của Win11 mở **Snap Layouts**, trong khi flyout snap **đã tồn tại** (4 layout, mở bằng hover nút
+maximize). Tức chỉ thiếu đúng một seam bàn phím ⇒ giá trị cao, thuần additive.
+
+**Trạng thái trước (đo runtime, `probe-winz.mjs`).**
+
+| Đo | Kết quả |
+|---|---|
+| Hover nút maximize → snap flyout | true (4 layout) |
+| **`Win+Z` mở snap layouts** | **false** |
+
+**Decision.**
+- Đăng ký `Win+z` qua registry ADR-31 (`S('wm.snapLayouts', …)`) và gọi **đúng `showSnapFlyout()`
+  sẵn có** — không dựng UI mới, không nhân bản danh sách layout.
+- Lưu seam `rec._snapBtn` / `rec._setMax` khi tạo cửa sổ (**field phụ trên rec**, không đổi
+  identity model ADR-3) để shortcut mở được cùng flyout mà hover đang dùng.
+- Guard: chỉ mở khi có cửa sổ **đang focus**, không `_closing`, không minimized, và nút maximize
+  còn trong DOM.
+
+**Invariants.**
+1. Chỉ MỘT nguồn layout (`SNAP_LAYOUTS`) và MỘT hàm dựng flyout (`showSnapFlyout`).
+2. `Win+Z` không tạo UI riêng; hover và phím tắt cho kết quả giống hệt nhau.
+3. Không đổi ADR-3 (chỉ thêm field phụ) và không đổi routing ADR-31.
+
+## Subsystem 45 — Win+Z Snap Layouts (ADR-45): **FROZEN** ✔
+- Verify suite `tests/tests-verify-winz.mjs`: **16/16 PASS, 0 pageerror**. Bao phủ 5 nhóm:
+  (A) `Win+Z` mở flyout với **đúng 4 layout** như hover; (B) click zone **snap thật** — cửa sổ về
+  nửa trái (`wFrac≈0.5`, `xFrac≈0`) và flyout tự đóng; (C) guard: không cửa sổ ⇒ không flyout
+  (không crash), cửa sổ minimized ⇒ không mở, restore lại thì mở được; (D) **đường hover không
+  regression**; (E) ADR-31 nguyên vẹn: system shortcut vẫn xuyên khi flyout mở, `Win+←/→` vẫn snap.
+- Regression: ADR-31 Input **121/121** · ADR-34 Virtual Desktop **56/56** · audit-fixes (WM
+  lifecycle) **31/31** — 0 pageerror.
+- Known limits (không fake): (1) chưa điều hướng **bằng bàn phím bên trong** flyout (Win11 cho
+  mũi tên + Enter chọn zone) — hiện phải click; (2) chưa có `Win+,` (peek desktop) và
+  `Win+Shift+←/→` (chuyển màn hình — máy này một màn hình); (3) layout vẫn là 4 bộ của
+  `SNAP_LAYOUTS`, không tự sinh theo độ rộng màn như Win11.
+- OUT-OF-SCOPE: DEP-1 multi-instance WM.
+
+## ADR-46 — Snap Layouts: điều hướng bằng bàn phím
+
+**Vì sao tiếp theo.** Chính Known limit số (1) mà ADR-45 vừa ghi: flyout Snap Layouts mở được
+bằng `Win+Z` nhưng **chỉ dùng được bằng chuột**.
+
+**Trạng thái trước (đo runtime).** Flyout mở ✔ nhưng: không zone nào được đánh dấu · mũi tên
+không làm gì · `Enter` không áp dụng · **`Escape` không đóng được flyout**.
+
+**Decision.**
+- Tách `commitZone(zEl)` làm **cửa commit DUY NHẤT** — click chuột và bàn phím dùng chung, nên
+  không thể lệch hành vi giữa hai đường.
+- Bàn phím qua `inputRawKey('popup', …)` (registry ADR-31, không tự gắn listener toàn cục):
+  `→/↓/Tab` tiến · `←/↑` lùi · xoay vòng · `Enter`/`Space` áp dụng · `Escape` đóng.
+- Đăng ký `.snap-flyout` vào `inputActiveScope()` nhánh `popup` — nếu không, raw handler không
+  bao giờ chạy (đo được).
+- **Không preselect** zone nào khi mở (đúng Win11) và `Enter` khi chưa chọn thì **không đoán bừa**.
+- Gỡ raw handler trong `hideSnapFlyout()` ⇒ không rò listener.
+
+**Invariants.**
+1. Một cửa commit duy nhất (`commitZone`) cho cả chuột lẫn bàn phím.
+2. Không preselect; `Enter` chưa chọn = no-op.
+3. Raw key handler luôn được gỡ khi flyout đóng.
+
+## Subsystem 46 — Snap flyout keyboard (ADR-46): **FROZEN** ✔
+- Verify suite `tests/tests-verify-snapnav.mjs`: **23/23 PASS, 0 pageerror**. Bao phủ:
+  (A) mũi tên chọn zone, đúng 1 zone sáng, tiến/lùi/xoay vòng, không preselect; (B) `Enter` snap
+  thật — nửa trái (`xFrac<0.06`) và nửa phải (`xFrac>0.4`), flyout tự đóng; (C) `Escape` đóng,
+  `Enter` khi chưa chọn **không** snap bừa và không đổi geometry; (D) **không regression đường
+  chuột**: click zone vẫn snap, hover vẫn mở, và bàn phím dùng được trên flyout mở bằng hover;
+  (E) system shortcut vẫn xuyên, 5 vòng mở/đóng không sót flyout, phím sau khi đóng không hồi sinh
+  gì, shell còn phản hồi.
+- Shared infra đã đụng: `inputActiveScope()` (thêm `.snap-flyout` vào nhánh popup) ⇒ ADR-31 Input
+  được chạy lại: **121/121 PASS** (chạy trước khi có policy mới).
+- Known limits: (1) chưa hiển thị chỉ số/tooltip tên layout khi chọn bằng phím; (2) `Space` cũng
+  áp dụng như `Enter` (Windows chỉ Enter) — giữ vì tiện và không xung đột.
+
+## ADR-47 — Explorer Tabs: hoàn tất (Duplicate · Ctrl+9 · middle-click · kéo sắp xếp)
+
+**Vì sao tiếp theo.** Đóng nốt các Known limits mà chính ADR-40 đã ghi: không kéo-thả sắp xếp tab,
+không "Duplicate tab", thiếu `Ctrl+9`. Thuần additive trên service tab sẵn có.
+
+**Ghi chú loại trừ (đo trước khi chọn).** Ứng viên "tách Notification Center khỏi calendar flyout"
+bị LOẠI: Windows 11 thật cũng gộp **notifications + lịch** vào **cùng một panel**, và `Win+N` mở
+đúng panel đó — hệ hiện tại đã khớp. "Known limit" cũ trong ADR-18/31 là mô tả **lỗi thời**, không
+phải lỗ hổng ⇒ không làm việc thừa.
+
+**Decision.**
+- `expTabDuplicate(i)`: chèn bản sao **ngay sau** tab nguồn, copy cả `back`/`fwd` (Windows nhân
+  bản cả lịch sử), rồi active bản sao.
+- `expTabMove(from,to)`: kéo-thả sắp xếp; **giữ nguyên tab đang active** bằng cách tìm lại theo
+  tham chiếu object sau khi splice (không dựa vào chỉ số cũ).
+- `Ctrl+9` = tab **cuối cùng** (đúng Windows/trình duyệt), tách khỏi nhánh `Ctrl+1..8`.
+- Chuột giữa (`auxclick` button 1) đóng tab.
+- Tất cả đi qua `expTabCommit/expTabApply/expTabPersist` sẵn có ⇒ không thêm nguồn sự thật mới.
+
+**Invariants.**
+1. Mọi thao tác tab vẫn qua cùng bộ commit/apply/persist của ADR-40.
+2. Sắp xếp lại KHÔNG đổi tab đang active (theo object, không theo chỉ số).
+3. Duplicate copy cả lịch sử điều hướng, không chia sẻ mảng (slice).
+
+## Subsystem 47 — Explorer Tabs completion (ADR-47): **FROZEN** ✔
+- Verify suite `tests/tests-verify-exptabs2.mjs`: **19/19 PASS, 0 pageerror**. Bao phủ:
+  (A) dựng 3 tab; (B) `Ctrl+1` về tab đầu, **`Ctrl+9` nhảy tab cuối**, nội dung đi theo;
+  (C) menu tab có **Duplicate tab**, bản sao nằm **ngay sau** nguồn (`Documents,Documents`) và
+  trở thành active; (D) **chuột giữa** đóng đúng 1 tab, cửa sổ vẫn mở; (E) **kéo-thả** đổi thứ tự
+  thật, không mất/nhân đôi tab, tab bị kéo về đúng vị trí cuối; (F) `Ctrl+T`/`Ctrl+W`/`Ctrl+Tab`
+  của ADR-40 không regression.
+- Known limits: (1) chưa kéo tab RA thành cửa sổ riêng (chính là DEP-1 multi-instance);
+  (2) chưa kéo file thả lên tab để move/copy; (3) chưa có "Close tabs to the right".
+
+## ADR-48 — Edge InPrivate
+
+**Vì sao tiếp theo.** Quét bảng tính năng Edge: `Ctrl+T/W/Shift+T/L/D/H/J`, F5, Ctrl+F, Downloads,
+Favorites, History đều đã có; **InPrivate = 0 tham chiếu** — tính năng Edge lớn nhất còn thiếu và
+là một subsystem tự chứa.
+
+**Decision.**
+- `edgeInPrivate` là **state phiên, KHÔNG persist** — đúng bản chất InPrivate (đóng là mất).
+- Chặn tại **cửa ghi history DUY NHẤT** `edgeHistAdd()`: InPrivate ⇒ `return` ngay. Không phải
+  lọc lúc hiển thị (sẽ là fake privacy), mà **không ghi thật**.
+- Máy này single-window (DEP-1) nên "New InPrivate window" hiện thực là **mode**: menu Edge
+  bật/tắt, `Ctrl+Shift+N`, và **badge InPrivate** hiện rõ trên thanh tab kèm nút tắt.
+
+**Invariants.**
+1. InPrivate chặn tại cửa ghi, không lọc lúc đọc.
+2. Không persist trạng thái InPrivate.
+3. Lịch sử đã có trước đó không bị đụng tới; tắt InPrivate là ghi lại bình thường.
+
+## Subsystem 48 — Edge InPrivate (ADR-48): **FROZEN** ✔
+- Verify suite `tests/tests-verify-inprivate.mjs`: **16/16 PASS, 0 pageerror**. Bao phủ:
+  (A) duyệt thường CÓ ghi history, chưa có badge; (B) menu có "New InPrivate window", bật lên
+  hiện badge; (C) **InPrivate không ghi history** — số mục không tăng, site riêng tư vắng mặt,
+  lịch sử cũ còn nguyên; (D) tắt đi thì ghi lại bình thường và mục riêng tư **không hồi tố**;
+  (E) `Ctrl+Shift+N` bật, nút X trên badge tắt, ghi lại bình thường sau đó.
+- Known limits: (1) là **mode** chứ không phải cửa sổ riêng (single-window — DEP-1);
+  (2) cookie/cache không mô phỏng nên không có gì để xoá khi thoát; (3) tab thường và tab
+  InPrivate dùng chung strip (Edge thật tách hẳn cửa sổ).
+
+## ADR-49 — Paint completion (undo/redo · shapes · lưu PNG thật)
+
+**Vì sao tiếp theo.** Paint là app **kém hoàn thiện nhất**: chỉ 3 công cụ (brush/eraser/fill),
+**không undo**, không hình khối, và nghiêm trọng nhất — nút Save ghi **chuỗi placeholder**
+`'(tranh vẽ bằng Paint)'` vào fs, nên mở lại bằng Photos **không có tranh**. Đây là vi phạm
+zero-fake còn sót lại.
+
+**Decision.**
+- **Undo/redo theo snapshot** `toDataURL` (cap 20) — canvas không có mô hình lệnh, snapshot là
+  cách trung thực và đơn giản nhất; hành động mới xoá nhánh redo (cùng luật ADR-32).
+- Ảnh chụp được lấy **TRƯỚC** mỗi nét/hình/fill/clear ⇒ undo trả về đúng trạng thái trước đó.
+- **Shape tools** (line/rect/ellipse): preview vẽ trên canvas **hiển thị**, chỉ **chốt vào
+  `paintDoc`** khi thả chuột ⇒ kéo qua kéo lại không để lại vệt.
+- **Save ghi PNG THẬT** (`toDataURL('image/png')`). Photos đã hỗ trợ sẵn `data:image/` (kiểm tra
+  `phBitmap`) nên ảnh mở ra là **tranh thật**, không còn placeholder. Đặt tên không đè
+  (`drawing.png`, `drawing (2).png`).
+- Phím tắt gắn ở **mức cửa sổ** theo đúng contract ADR-44: `Ctrl+Z`/`Ctrl+Y`/`Ctrl+S`.
+
+**Invariants.**
+1. Mọi thao tác thay đổi canvas đều `ptPushUndo()` trước.
+2. Hình khối chỉ chốt vào tài liệu khi thả chuột.
+3. Save ghi dataURL PNG thật, không bao giờ ghi chuỗi mô tả.
+
+## Subsystem 49 — Paint completion (ADR-49): **FROZEN** ✔
+- Verify suite `tests/tests-verify-paint.mjs`: **20/20 PASS, 0 pageerror**. Bao phủ:
+  (A) 3 công cụ hình mới, canvas trắng lúc đầu, rect/ellipse/line **vẽ ra pixel thật** (đếm pixel
+  tăng dần); (B) undo/redo bằng nút **và** `Ctrl+Z`/`Ctrl+Y` từ window focus, đếm pixel khớp
+  chính xác trạng thái trước/sau; (C) **Clear undo được**, khôi phục đúng số pixel cũ;
+  (D) Save tạo `drawing.png` với content **`data:image/png…`** (không phải placeholder), lưu 2 lần
+  không đè; (E) brush vẫn vẽ, eraser vẫn xoá.
+- Known limits: (1) undo theo snapshot nên cap 20 bước và tốn RAM hơn undo theo lệnh;
+  (2) chưa có text tool / chọn vùng / crop / resize canvas; (3) fill là **đổ toàn canvas**
+  (chưa flood-fill theo vùng màu); (4) chưa mở file ảnh có sẵn để sửa (chỉ tạo mới).
+
+## ADR-50 — Photos: lưu góc xoay thành ảnh THẬT
+
+**Vì sao tiếp theo.** ADR-16 ghi Known limit "không edit/crop/filter". Đo lại: `phRot` là
+**view-state thuần** (`// 0/90/180/270 (view-state, không ghi file)`) — xoay xong đóng ảnh là mất,
+không có đường nào ghi kết quả xuống fs. Đây là bước chỉnh sửa ảnh **nhỏ nhất mà có giá trị thật**
+và dùng lại toàn bộ hạ tầng sẵn có.
+
+**Decision.**
+- `phCommitRotation(asCopy)`: vẽ bitmap ĐANG hiển thị vào canvas đã xoay → `toDataURL('image/png')`
+  → ghi qua `store.set` + `withDir` (cùng cửa ghi fs của cả hệ) ⇒ WYSIWYG, không tự dựng lại ảnh.
+- Hai đường như Windows Photos: **Save** (ghi đè file hiện tại) và **Save a copy**
+  (`name (rotated).png`, không đè, tự tăng số).
+- Xoá `phBitmapCache` sau khi ghi — nếu không màn hình vẫn hiện bản cũ (cache theo `name+content`).
+- Guard `fsWritable(dir)`: thư mục chỉ đọc ⇒ dialog báo, không ghi lén.
+- `Ctrl+S` trong viewer; nút Save chỉ bật khi `phRot !== 0`.
+
+**Invariants.**
+1. Ghi ảnh đi qua `store.set`+`withDir`, không có đường ghi fs riêng.
+2. "Save a copy" không bao giờ đè file có sẵn.
+3. Ghi xong phải xoá bitmap cache và reset `phRot`.
+
+## Subsystem 50 — Photos rotation editing (ADR-50): **FROZEN** ✔
+- Verify suite `tests/tests-verify-photoedit.mjs`: **21/21 PASS, 0 pageerror**. Bao phủ:
+  (A) nút Save/Save-a-copy có mặt và **disabled khi chưa xoay**, bật lên sau khi xoay;
+  (B) Save a copy tạo file MỚI tên `… (rotated).png`, content là **`data:image/png…` thật**,
+  file gốc nguyên vẹn, viewer chuyển sang bản copy; (C) Save **ghi đè** đúng file đang xem,
+  không sinh file thừa, **độ dài content đổi** (chứng minh re-encode thật); (D) `Ctrl+S` cùng
+  hành vi; (E) ảnh đã lưu **sống qua reload** và vẫn là PNG thật.
+- **1 bug tự bắt khi implement**: `rotl/rotr` chỉ gọi `computeFit()` chứ **không re-render**, nên
+  thuộc tính `disabled` của 2 nút Save mới không bao giờ cập nhật (suite fail 13/21). Fix bằng
+  `syncSaveBtns()` cập nhật tại chỗ — rẻ hơn re-render và không đụng hành vi zoom/pan sẵn có.
+- Known limits: (1) chỉ **xoay**, chưa crop/filter/adjust (crop cần UI chọn vùng riêng);
+  (2) ảnh procedural (seed `window-view.png`) sau khi Save trở thành PNG thật — đúng ý đồ, nhưng
+  mất tính "sinh theo hash"; (3) không có Undo trong Photos (Windows Photos có History) — người
+  dùng dùng "Save a copy" để an toàn.
+
+## ADR-51 — Snipping Tool / Screen Capture Service
+
+**Vì sao là capability giá trị cao nhất còn lại.** Xếp hạng toàn bộ ứng viên: (1) **Snipping Tool
+= 0 tham chiếu trong codebase** — một **capability HĐH hoàn toàn mới**, có system shortcut riêng
+(`Win+Shift+S`, `PrtScn`), và là **producer** cho 3 subsystem sẵn có (Clipboard ADR-19 · Filesystem ·
+Notification ADR-18); (2) Calculator Scientific/Programmer — chỉ là tính năng app; (3) Photos crop —
+tính năng app; (4) DEP-1 multi-instance — **blocked**, cần supersede ADR-3. Theo thang ưu tiên
+"capability mới > hoàn thiện app > polish", Snipping Tool thắng tuyệt đối.
+
+**Decision.**
+- `snipRender(sx,sy,sw,sh)` dựng ảnh từ **hình học THẬT** của màn hình ảo: nền lấy từ
+  `getComputedStyle(screenEl)`, icon desktop + cửa sổ (đúng z-order, chỉ cửa sổ đang hiện) + taskbar,
+  kèm tiêu đề cửa sổ thật. **Không bịa nội dung** và không dùng SVG foreignObject (ảnh/CSS ngoại lai
+  làm bẩn canvas ⇒ `toDataURL` sẽ ném).
+- `snipCommit()` là **cửa ghi DUY NHẤT**: đẩy Clipboard → ghi PNG thật vào `Pictures` (tên không đè)
+  → `pushUndo` (ADR-32) → notification qua `store.notifications` (producer duy nhất ADR-18).
+- `Win+Shift+S`: overlay kéo chọn vùng, scope **popup** (ADR-31), `Esc` huỷ; kéo < 4px ⇒ **huỷ**,
+  không tạo file rác. `PrtScn`: chụp toàn màn hình ngay.
+- Điểm vào dễ tìm: menu **Win+X**.
+
+**Invariants.**
+1. Mọi ảnh chụp đi qua `snipCommit` — clipboard, file và notification luôn đồng bộ.
+2. Ảnh là PNG dataURL thật, kích thước đúng vùng chọn.
+3. Overlay luôn được dọn (Esc, thả chuột, power-off) — không kẹt lớp phủ.
+
+## Subsystem 51 — Snipping Tool (ADR-51): **FROZEN** ✔
+- Verify suite `tests/tests-verify-snip.mjs`: **22/22 PASS, 0 pageerror**. Bao phủ:
+  (A) `Win+Shift+S` mở overlay có hint, `Esc` huỷ và **không tạo file**; (B) kéo vùng tạo
+  `Screenshot.png` là **PNG thật**, **kích thước ảnh khớp đúng vùng chọn 400×300** (đo bằng
+  `Image.width/height`); (C) vào Clipboard Service với label kèm kích thước; (D) có notification
+  "Snipping Tool"; (E) `PrtScn` chụp **toàn màn hình** — kích thước khớp `screenEl` (1426×802),
+  tên không đè `Screenshot (2).png`; (F) kéo 2px không sinh file rác, Win+X có mục Snipping Tool;
+  (G) Photos liệt kê được ảnh vừa chụp.
+- **1 bug tự bắt & sửa trong pass**: `clipPush('image', …, dataURL)` làm `clipPersist` ném
+  `x.data.map is not a function` — ADR-19 (frozen) quy ước chỉ kind `'text'` mới lưu **string**,
+  kind khác bị coi là **mảng file**. Sửa bằng cách dùng đúng kind `'text'` cho dataURL,
+  **không sửa ADR-19**.
+- Known limits (không fake): (1) ảnh chụp là **tái dựng hình học** (nền + khung cửa sổ + tiêu đề +
+  taskbar), không phải pixel-perfect nội dung app — trình duyệt không cho đọc pixel DOM;
+  (2) chưa có 4 chế độ snip của Windows (Rectangular/Window/Fullscreen/Freeform) — hiện có vùng
+  chữ nhật + toàn màn hình; (3) chưa có app Snipping Tool riêng (delay, markup/annotate);
+  (4) `PrtScn` thật có thể bị OS/trình duyệt nuốt — có fallback `Ctrl+Alt+Shift+S` cho region.
+
+## ADR-52 — Calculator: Scientific & Programmer modes
+
+**Vì sao là capability cao nhất còn lại.** Sau ADR-51, xếp hạng lại: đây là **hoàn thiện subsystem
+lớn** (tier 2) — ADR-15 freeze ghi rõ *"Standard-only — không Scientific/Programmer/Date"*. Hai chế
+độ này là **~30 phép toán mới + hệ đếm HEX/DEC/OCT/BIN**, lớn hơn hẳn các ứng viên polish còn lại
+(tooltip snap layout, Explorer "Close tabs to the right"). DEP-1 vẫn blocked (cần supersede ADR-3).
+
+**Decision.**
+- `calcMode` persist (`standard|scientific|programmer`), fault-tolerant khi giá trị lạ.
+- **Một bảng phím per-mode** (`CALC_PADS`) — không fork `renderCalc`, không nhân bản state machine.
+- Toán tử hai ngôi mới (`xʸ`, `mod`, `AND/OR/XOR/Lsh/Rsh`) đi qua **đúng máy trạng thái acc/op sẵn
+  có** và mở rộng `calcApply` ⇒ `=`, repeated-equals, history đều hoạt động miễn phí.
+- Programmer làm việc trên **số nguyên** (`Math.trunc`) như Windows; hàng base hiện **cùng một giá
+  trị ở 4 hệ**, bấm để đổi hệ hiển thị; **chữ số vượt base bị disable** (BIN chỉ 0/1, HEX mở A-F).
+- Scientific: sin/cos/tan/ln/log/n!/x³/exp/π/e — tái dùng `fmt`, `calcPushHist`, error string sẵn có.
+
+**Invariants.**
+1. Một `renderCalc`, một máy trạng thái — mode chỉ đổi **bảng phím** và cách hiển thị.
+2. Programmer luôn số nguyên; đổi base không đổi giá trị, chỉ đổi biểu diễn.
+3. Standard giữ nguyên hợp đồng ADR-15 (tuần tự, không precedence: `2+3×4=20`).
+
+## Subsystem 52 — Calculator modes (ADR-52): **FROZEN** ✔
+- Verify suite `tests/tests-verify-calcmodes.mjs`: **36/36 PASS, 0 pageerror**. Bao phủ:
+  (A) dropdown 3 mode, mặc định Standard; (B) Scientific — sin, `ln(8)≈2.0794`, `log(100)=2`,
+  `5!=120`, `3³=27`, `2^10=1024`, `10 mod 3=1`, π, và `√4=2` (toán tử cũ không hỏng);
+  (C) Programmer — `12 AND 10=8`, `12 OR 3=15`, `12 XOR 10=6`, `1 Lsh 4=16`, `255 Rsh 4=15`;
+  (D) base — 255 hiện đồng thời `FF/255/377/11111111`, đổi base đổi đúng biểu diễn, phím vượt base
+  bị disable, quay lại DEC đúng 255; (E) Standard vẫn `2+3×4=20`, mode **persist qua reload**.
+- **1 bug tự bắt & sửa**: `fmtDisp` chèn dấu phẩy hàng nghìn cho MỌI chuỗi số ⇒ BIN `11111111`
+  hiển thị `11,111,111`. Sửa: chỉ nhóm hàng nghìn khi ở hệ thập phân.
+- Known limits: (1) lượng giác dùng **radian**, chưa có nút DEG/RAD/GRAD; (2) chưa có Date
+  calculation và các bộ Converter của Windows; (3) Programmer chưa có QWORD/DWORD word-size và
+  chưa có bit-toggle keypad; (4) `(` `)` có trên bàn phím Scientific nhưng chưa có parser ngoặc —
+  máy trạng thái tuần tự của ADR-15 không hỗ trợ, ghi rõ thay vì giả vờ.
+
+## ADR-53 — Photos: Crop
+
+**Vì sao tiếp theo.** Hoàn tất Known limit của ADR-16/ADR-50: *"chỉ xoay, chưa crop/filter/adjust
+(crop cần UI chọn vùng riêng)"*. Đây là **nửa còn lại của khả năng chỉnh sửa ảnh** — tier 2/4, lớn
+hơn mọi ứng viên polish còn lại, và hạ tầng ghi ảnh đã có sẵn từ ADR-50 nên chi phí thấp/giá trị cao.
+
+**Decision.**
+- Chế độ crop bật/tắt bằng nút; khi bật, phủ `#phCropLayer` lên stage để kéo chọn vùng.
+- **Quy đổi toạ độ đúng**: vùng chọn theo pixel MÀN HÌNH → trừ offset ảnh trong layer → nhân
+  `naturalWidth/rect.width` ⇒ ra **pixel ảnh GỐC**. Kéo tràn ra ngoài ảnh thì **kẹp về phần giao**
+  (không crop ra vùng trống).
+- Hai đường như Photos thật: **Apply crop** (ghi đè) và **Crop to a copy** (`name (cropped).png`).
+- Dùng lại nguyên hạ tầng ADR-50: `store.set`+`withDir`, xoá `phBitmapCache`, `refreshFilesWin`,
+  guard `fsWritable`.
+- Bật/tắt nút Apply **tại chỗ** sau khi kéo (không re-render) để khung chọn không biến mất.
+
+**Invariants.**
+1. `phCropRect` luôn ở hệ toạ độ **ảnh gốc**, đã kẹp trong biên ảnh.
+2. Crop < 2px bị bỏ qua — không tạo file rác.
+3. "Crop to a copy" không bao giờ đè file có sẵn.
+
+## Subsystem 53 — Photos crop (ADR-53): **FROZEN** ✔
+- Verify suite `tests/tests-verify-photocrop.mjs`: **22/22 PASS (lần chạy đầu), 0 pageerror**.
+  Bao phủ: (A) bật/tắt chế độ crop, Apply disabled khi chưa chọn, Cancel gỡ layer; (B) kéo chọn
+  bật Apply; (C) **Crop to a copy** tạo `… (cropped).png` là PNG thật, **kích thước ≈ 1/2 ảnh gốc
+  mỗi chiều** (đo bằng `Image.width/height` — chứng minh quy đổi toạ độ đúng), bản gốc nguyên vẹn,
+  thoát crop mode, viewer chuyển sang bản mới; (D) **Apply crop** ghi đè đúng file, **ảnh nhỏ đi
+  thật**, không sinh file thừa; (E) đường xoay của ADR-50 **không regression**.
+- Known limits: (1) chưa có khung crop kéo-chỉnh-lại sau khi thả (phải kéo lại từ đầu);
+  (2) chưa có tỉ lệ cố định (1:1, 16:9) như Photos thật; (3) crop khi ảnh **đang xoay** dùng ảnh
+  gốc chưa xoay — nên lưu xoay trước rồi crop; (4) vẫn chưa có filter/adjust (brightness…).
+
+## ADR-54 — Terminal: Shell pipeline (`|` `>` `>>` `&&` `||`)
+
+**Vì sao là capability cao nhất còn lại.** Terminal có ~25 lệnh nhưng **không có shell thật**:
+không pipe, không redirect, không chuỗi lệnh. Đây là **capability HĐH mới** (tier 1) — biến danh
+sách lệnh rời rạc thành một shell tổ hợp được, giá trị lớn hơn hẳn các mục polish còn lại.
+
+**Decision.**
+- **Bọc NGOÀI `psExec`, không sửa một lệnh nào.** `psExec(cmd, io, sess)` vốn nhận **io sink** ⇒
+  chỉ cần đổi sink là có pipe/redirect. 25 lệnh cũ hưởng lợi miễn phí.
+- `psSplitTop` tách toán tử **chỉ ở ngoài dấu nháy** ⇒ `echo "a | b"` không bị cắt nhầm.
+- Thứ tự xử lý: `&&`/`||` (ngoài cùng) → `>`/`>>` → `|`.
+- **Trạng thái lỗi** suy từ output khớp `PS_ERR_RE` (denied / Cannot find / not recognized / …) —
+  các lệnh sẵn có không trả exit code, đây là cách trung thực nhất mà không sửa 25 lệnh.
+- Lệnh **chỉ-đọc-stdin** (`findstr`/`find`/`select-string`, `sort`, `count`, `more`) sống ở tầng
+  pipeline, chỉ chạy khi CÓ stdin ⇒ không đụng hành vi khi gọi trực tiếp.
+- Redirect ghi file qua đúng `store.set`+`withDir`, có guard `fsWritable` và báo lỗi rõ ràng.
+- VS Code panel vẫn gọi thẳng `psExec` (giữ nguyên hợp đồng frozen).
+
+**Invariants.**
+1. Pipeline chỉ đổi **sink**, không sửa bất kỳ `case` nào trong `psExec`.
+2. Toán tử trong dấu nháy không bao giờ bị tách.
+3. Redirect đi qua cửa ghi fs duy nhất và tôn trọng `fsWritable`.
+
+## Subsystem 54 — Terminal pipeline (ADR-54): **FROZEN** ✔
+- Verify suite `tests/tests-verify-pipeline.mjs`: **22/22 PASS, 0 pageerror**. Bao phủ:
+  (A) `dir | findstr notes` lọc đúng, không khớp thì không ra dòng; (B) pipe **nhiều tầng**
+  `dir | findstr .txt | count` và `| sort`; (C) `>` tạo file THẬT đúng nội dung, `>>` nối thêm,
+  `>` ghi đè, output **không** in ra console khi đã redirect, `dir > listing.txt` hoạt động;
+  (D) `&&` chạy tiếp khi OK / **bỏ qua khi lỗi**, `||` ngược lại; (E) pipe+redirect kết hợp,
+  thiếu target báo syntax error, redirect vào thư mục read-only bị **denied**, lệnh thường không
+  regression, `echo "a | b"` không bị tách, `help` có tài liệu pipeline.
+- **1 lỗi HARNESS tự bắt**: terminal echo lại chính dòng lệnh vào log nên chuỗi
+  `should-not-run` xuất hiện trong phần echo dù nhánh đã bị bỏ qua đúng — sửa suite bằng cách
+  cắt dòng prompt echo trước khi assert (không sửa sản phẩm).
+- Known limits: (1) trạng thái lỗi suy từ **text output**, không phải exit code thật (lệnh cũ
+  không trả code — sửa hết 25 lệnh nằm ngoài phạm vi); (2) chưa có `<` (stdin từ file), biến
+  `$var`, hay script `.bat/.ps1`; (3) `findstr` chỉ substring, chưa regex/`/v`; (4) pipe chạy
+  **tuần tự đầy đủ** từng tầng (không streaming) — đúng với khối lượng dữ liệu ở đây.
+
+## ADR-55 — Shell Drag & Drop Service
+
+**Vì sao capability này thắng (Impact Score).** Payload `application/x-fs-drag` đã tồn tại nhưng
+CHỈ Explorer/Desktop hiểu ⇒ kéo file thả lên **cửa sổ app** hay **nút taskbar** không làm gì.
+Đây là **Tier 1 — hạ tầng dùng chung**: một service drop-target mà Explorer · Desktop · Window
+Manager · Taskbar · App Registry (ADR-9) · File Associations (ADR-21) cùng cắm vào, mở khoá **3
+workflow mới cùng lúc** (drag-to-open · drag-to-taskbar · drag-into-app). Content-search chỉ 2
+subsystem; DEP-1 vẫn blocked (cần supersede ADR-3).
+
+**Decision.**
+- `ddRegisterTarget(el, {accept, effect, onDrop, cls})` — surface chỉ **khai báo** là nhận, không
+  tự parse payload. `ddPayload`/`ddEntries` là cửa đọc DUY NHẤT, lọc entry đã bị xoá khỏi fs.
+- `ddOpenWith(entries, appId)` mở qua **đúng registry ADR-9** (`openFile`) và **resolver ADR-21**
+  khi không chỉ định app — không app nào tự đoán "mở bằng gì".
+- **Gate theo registry**: chỉ app khai báo `openFile` mới sáng lên khi kéo qua ⇒ Calculator từ
+  chối file (đo được), không cần blacklist thủ công.
+- Explorer là ngoại lệ có chủ đích: không có `openFile` (nó DUYỆT) nhưng nhận **folder** để điều
+  hướng — đúng Windows.
+
+**Invariants.**
+1. Mọi drop-target đăng ký qua `ddRegisterTarget`; không surface nào tự đọc `dataTransfer`.
+2. Mở file luôn qua registry/resolver, không hardcode app.
+3. Drag không phải file (`text/x-exptab`…) không bao giờ kích hoạt target của service này.
+
+## Subsystem 55 — Shell Drag & Drop (ADR-55): **FROZEN** ✔
+- Verify suite `tests/tests-verify-dragdrop.mjs`: **15/15 PASS, 0 pageerror**. Bao phủ:
+  (A) thả lên **nút taskbar** → app launch và **mở đúng file** (`DROPPED-CONTENT-55`), có phản hồi
+  `dd-tb-over`; (B) thả lên **cửa sổ app** → nội dung file vào đúng Notepad, tên file hiện trong UI,
+  **không nhân bản file**; (C) **registry-driven**: Calculator (không có `openFile`) **từ chối**,
+  thả vào không đổi gì; (D) thả **folder** lên Explorer → điều hướng vào folder đó;
+  (E) drag không phải file bị bỏ qua, và **drop di chuyển file ở sidebar Explorer (ADR-7) vẫn nguyên**.
+- Regression (shared infra: window creation + taskbar render): WM lifecycle **31/31** ·
+  Explorer Tabs **30/30** · ZIP **35/35** — 0 pageerror.
+- **1 bug sản phẩm tự bắt & sửa**: `accept` ban đầu chỉ cho app có `openFile` ⇒ Explorer (không
+  khai báo `openFile`) **từ chối cả folder**, làm mất workflow "thả folder để điều hướng". Đã thêm
+  ngoại lệ Explorer.
+- **3 lỗi HARNESS tự bắt (sửa suite)**: Notepad **không được pin** nên `#tbCenter [data-l=notepad]`
+  không tồn tại; `uiGet('tbPinned', [])` với default rỗng **ghi đè mất** bộ pin mặc định; xoá
+  textarea làm buffer **dirty** nên lần mở sau bị save-guard ADR-14 chặn (đúng hành vi).
+- Known limits: (1) chưa kéo file **từ ngoài trình duyệt** vào (cần File System Access API);
+  (2) chưa kéo file lên **desktop icon của app** (mới có cửa sổ + taskbar); (3) thả **nhiều file**
+  mở tuần tự trong cùng một app — với app single-instance thì file cuối thắng (đúng DEP-1, không
+  che giấu); (4) chưa có drop-target cho Start menu.
+
+## ADR-56 — File Content Search
+
+**Vì sao capability này thắng (Impact Score).** `searchFsWalk` chỉ khớp **tên file** — không có
+cách nào tìm file theo thứ **bên trong** nó. Đây là Tier-1 **hạ tầng dùng chung**: một cửa khớp nội
+dung được **3 surface** tiêu thụ (taskbar Search ADR-22 · Explorer folder-search ADR-7 · Start),
+mở khoá đồng thời grep-in-files, trích đoạn dòng khớp và cú pháp `content:`. Các ứng viên còn lại
+(tooltip snap, close-tabs-to-the-right) là Tier 4-5; DEP-1 vẫn blocked.
+
+**Decision.**
+- `contentIsTextFile` / `contentFind` / `contentCount` là **cửa khớp DUY NHẤT**, mọi surface dùng
+  chung ⇒ taskbar và Explorer không thể lệch kết quả.
+- **Bỏ qua nhị phân**: `data:` dataURL (ảnh PNG của ADR-49/50/51) và archive `zip` (ADR-35) —
+  quét base64 sẽ ra kết quả rác. Giới hạn 200KB/file.
+- Provider `content` **thêm vào registry ADR-22** (additive, không sửa `searchQuery`), điểm
+  `55 + min(20, hits×2)`: **dưới** exact-name (100), **trên** substring (40) — tên vẫn thắng.
+- **Dedupe theo `dir/name`**: file khớp cả tên lẫn nội dung chỉ hiện MỘT lần, giữ bản điểm cao.
+- Explorer: `test` đổi thành `name || content`, và row hiện `line N: …` **chỉ khi** khớp nội dung
+  (khớp tên không hiện badge) ⇒ người dùng biết *vì sao* file được tìm thấy.
+
+**Invariants.**
+1. Một cửa khớp nội dung cho mọi surface; không surface nào tự quét fs.
+2. File nhị phân/archive không bao giờ bị quét nội dung.
+3. Điểm nội dung luôn thấp hơn khớp tên chính xác; kết quả file không bao giờ nhân đôi.
+
+## Subsystem 56 — File Content Search (ADR-56): **FROZEN** ✔
+- Verify suite `tests/tests-verify-contentsearch.mjs`: **20/20 PASS, 0 pageerror**. Bao phủ:
+  (A) taskbar Search tìm được `alpha.txt`/`gamma.txt` **chỉ nhờ nội dung** (tên không chứa từ khoá),
+  file không khớp bị loại, kết quả kèm **trích đoạn dòng**, file khớp cả tên+nội dung **không nhân
+  đôi**; (B) tiền tố `content:` lọc đúng, không lẫn app/settings, needle vô nghĩa **không false
+  positive**; (C) Explorer folder-search khớp nội dung, hiện `line N:` và **không** hiện badge cho
+  khớp tên; (D) ảnh dataURL **không** bị quét nội dung; (E) tìm theo tên và tìm app **không
+  regression**.
+- Regression (shared infra: ADR-22 search registry): xaudit coherence **0 suspects**.
+- Known limits: (1) quét **tuyến tính khi gõ**, không có index nghịch đảo — đủ nhanh với fs ảo,
+  nhưng sẽ chậm nếu số file lớn; (2) chỉ **substring không phân biệt hoa thường**, chưa regex /
+  whole-word / `AND OR`; (3) không đọc được nội dung PDF/ZIP/ảnh (đúng: chúng là nhị phân);
+  (4) chỉ trả **dòng khớp đầu tiên** làm trích đoạn (số lần khớp có tính, dùng để xếp hạng).
+
+## ADR-57 — Rearchitecture Proposal: Multi-Instance Window Manager (DEP-1)
+
+**Status: FROZEN ✔ — đã triển khai đầy đủ 11 pha (xem các bản ghi freeze Phase 1→11 ở cuối tài
+liệu này). DEP-1 ĐÃ ĐƯỢC SỬA.** Ghi chú lịch sử: mục này viết khi ADR-57 còn là đề xuất; giữ lại
+phần phân tích bên dưới làm hồ sơ đo đạc ban đầu.
+Toàn văn: `docs/ADR-57-REARCHITECTURE-PROPOSAL.md` · migration: `docs/ADR-57-MIGRATION-ANALYSIS.md`.
+
+DEP-1 là blocker kiến trúc thật: không thể làm additive vì nó đổi **mô hình identity** mà 3 ADR
+frozen dựa trên. Đo được: 72 call-site `windows.*`, 25 `focusedWinId`, 16 lookup cứng
+`windows.get('<app>')`, 16 surface duyệt cửa sổ, và **21 biến state mức module** (blocker sâu hơn
+cả 72 call-site).
+
+- **A. Current model** — `appId` gánh 4 vai trò cùng lúc (app · window · process · session);
+  multi-instance đòi tách bốn.
+- **B. Target model** — `winId = appId + '#' + seq` (appId vẫn suy được bằng prefix ⇒ ADR-9 và mọi
+  persist theo appId **không đổi**); `winsByApp` là index dẫn xuất; multi-instance **opt-in theo
+  app** qua registry.
+- **C. Migration** — `winpos:` dual-key: đọc `winpos:<appId>#<n>` rồi fallback `winpos:<appId>`;
+  instance #1 **vẫn ghi key cũ** ⇒ profile cũ mở đúng chỗ, downgrade an toàn, **không script
+  migration, không xoá dữ liệu**. Tôn trọng lý do ADR-26 từng từ chối re-key.
+- **D. Impact** — supersede **một phần**: ADR-3 (mệnh đề `Map<appId>`), ADR-25 (khoá procTable),
+  ADR-26 (một geometry mỗi app). **Không đụng**: ADR-9, ADR-31, ADR-19/20/21/22, ADR-34, ADR-55,
+  và mọi ADR app.
+- **E. Phases** — 7 pha, **mỗi pha kết thúc ở trạng thái chạy được**; Phase 1-3 cơ học (alias
+  `winId === appId`, không đổi hành vi), Phase 4 là chi phí thật (21 biến, 7 app, làm từng app),
+  Phase 5 mới bật multi-instance. Có **abort criteria**: app nào không giữ được suite 100% thì
+  ở lại single-instance, hệ vẫn ship được.
+
+**Khuyến nghị: Option 2** — Phase 1-3 + bật multi-instance **chỉ cho Notepad** (đúng triệu chứng
+DEP-1: mở N file mất N-1), rủi ro ~1/3, các app khác giữ nguyên.
+
+## ADR-57 — Migration Feasibility Analysis (DESIGN ONLY, kèm proposal)
+
+Toàn văn: `docs/ADR-57-MIGRATION-ANALYSIS.md`. **Không có code nào được viết** (`git status src/` = 0).
+
+**Kết luận: ADR-57 thực thi tăng dần được, KHÔNG bao giờ để hệ ở trạng thái hỏng** — với 3 cổng cứng:
+(1) P7d trước P8 (tách state trước khi bật multi-instance) — chặn rò buffer giữa 2 cửa sổ;
+(2) 0 chỗ dùng trực tiếp `APPS[<id từ window>]` trước P8 — chặn TypeError giết cả shell
+(lớp lỗi này ĐÃ từng xảy ra, xem fix fault-injection tại desktop.js:2994);
+(3) `tests-lib.mjs` phải hỗ trợ N cửa sổ/app trước P8 — chặn suite xanh giả.
+
+- **11 pha → 17 đơn vị phát hành độc lập.** P1–P6 **không đổi hành vi** (alias `winId===appId`),
+  mỗi pha build được, pass suite hiện có, ship và rollback độc lập.
+- **Critical path tới bản vá DEP-1**: P1→P2→P3→P4→P5→P6→P7d→P8 = **8 commit, ~160 edit**.
+- **Song song hoá**: P2∥P3∥P4∥P5 sau P1; P7a…P7g độc lập nhau (chỉ chung P6).
+- **Chi phí thật đo được**: 504 edit nằm ở P7x (tách state), trong đó **Explorer 203 edit** là rủi
+  ro lớn nhất và được xếp CUỐI — có abort criterion: giữ `multiInstance:false`, hệ vẫn ship.
+- **10 điểm coexistence** được liệt kê kèm cơ chế đồng bộ + tiêu chí xoá; 4 điểm là **cam kết
+  tương thích vĩnh viễn** (dual-key `winpos:`, session key per-app, taskbar grouping, alias cho
+  app single-instance) chứ không phải nợ kỹ thuật.
+- **14 rủi ro** đều có mitigation + verification; R9 (rò state) và R14 (suite xanh giả) là 2 rủi
+  ro gây hỏng âm thầm — cả hai được chặn bằng **thứ tự cứng**, không dựa vào kỷ luật.
+- **3 điều CHƯA đo (U1-U3)** phải giải quyết trước P8 (không chặn P1–P6): renderer có ghi global
+  lúc render không · `__winEl` khớp theo TIÊU ĐỀ có gộp nhầm 2 cửa sổ cùng tên không · `wsApply`
+  có đua với animation của cửa sổ thứ 2 không.
+
+**Khuyến nghị giữ nguyên: Option 2** — P1–P6, đo U1–U3, rồi P7d + P8 (chỉ Notepad).
+
+## ADR-57 Phase 1 — winId alias + winsByApp index: **FROZEN** ✔
+
+**Objective.** Dựng KHÁI NIỆM window identity với **zero behaviour change**.
+
+**Measured before.** 4 điểm mutate `windows`: 1 tạo (`windows.set` @2063), 2 xoá
+(`windows.delete` @2026 launch-teardown, @2280 closeWin timer), 1 clear (`destroyAllWindows`).
+
+**Implemented.**
+- `rec = { el, appId, winId, … }` — cửa sổ TỰ BIẾT app của nó (trước đây chỉ suy từ key).
+- `winsByApp: Map<appId, Set<winId>>` — **index dẫn xuất**, mutate CHỈ tại 1 cửa tạo + 3 cửa huỷ
+  (thêm `destroyAllWindows` clear) ⇒ không thể rò.
+- `appOfWin(winId)` (rec.appId → fallback prefix-strip) · `winOfApp(appId)` (MRU-newest) ·
+  `winsOfApp(appId)`.
+- `winSeq` khai báo sẵn, **chưa dùng** (Phase 8 mới sinh id mới).
+
+**Phase invariant giữ nguyên: `winId === appId`.** Không call-site nào đổi khoá.
+
+**Verify** `tests/tests-verify-p1-winid.mjs`: **18/18 PASS, 0 pageerror** — window mở/đóng,
+relaunch KHÔNG tạo cửa sổ thứ 2, index sạch sau close, **relaunch trong animation đóng không sinh
+cửa sổ ma** (cửa huỷ số 2), power-cycle xoá index, minimize/restore + taskbar running không drift.
+
+**Rollback.** Revert 1 commit. Không ghi persist theo shape mới ⇒ không có dữ liệu cần hoàn nguyên.
+
+## ADR-57 Phase 2 — hardcoded lookups → `winOfApp()`: **FROZEN** ✔
+
+**Objective.** Gỡ 16 chỗ hardcode "cửa sổ của app X" thành "**instance đang hoạt động** của app X".
+
+**Measured before.** Đúng 16 site như ADR-57 dự đoán: photos 4 · files 3 · code 2 · edge 2 ·
+notepad 2 · taskmgr 2 · terminal 1.
+
+**Implemented.** `windows.get('<app>')` → `windows.get(winOfApp('<app>'))` (biến đổi cơ học,
+regex-safe). Sau Phase 2: **0 chỗ** còn hardcode. Kiểm tra null-safety từng site: tất cả đều
+hoặc `?.` hoặc gán biến rồi `if (w)` — `winOfApp` trả `null` khi app không chạy nên
+`windows.get(null)` → `undefined`, đúng nhánh cũ.
+
+**Semantics.** Khi `winId === appId` đây là **identity transform**; sau Phase 8 nó tự động trở
+thành "MRU-newest instance" — đúng ngữ nghĩa Windows, không phải sửa lại.
+
+**Verify** `tests/tests-verify-p2-lookup.mjs`: **20/20 PASS, 0 pageerror**. Bao phủ **cả nhánh
+null** (app đã đóng) — thứ Phase 2 mới tạo ra: Ctrl+W khi Explorer đã đóng, tick 1s của Task
+Manager sau khi đóng, slideshow Photos tick sau khi đóng app; cùng đường refresh của Notepad khi
+mở file từ Explorer.
+
+**Rollback.** Revert 1 commit (thay đổi thuần cơ học, không đụng state/persist).
+
+## ADR-57 Phase 3 — process identity keyed by winId: **FROZEN** ✔
+
+**Objective.** Một PID cho mỗi **cửa sổ**, không phải mỗi app. Giữ nguyên hợp đồng frozen ADR-25.
+
+**Measured before.** 3 call-site vòng đời (`procSpawn` @2108 launch · `procExit` @2068 teardown,
+@2326 closeWin timer) + `procReset` @1115. Cả 3 đã truyền `id` mà Phase 1 định nghĩa **chính là
+winId** ⇒ không cần đổi. Điểm phải sửa nằm ở `tmProcessList`.
+
+**Implemented.** `tmProcessList` duyệt `windows.keys()` (nay là winId) và tra metadata qua
+`appOfWin(winId)` thay vì `APPS[key]`, kèm guard `if (!app) continue`. **Đây chính là mitigation
+của R1**: `APPS[winId]` sẽ `undefined` khi winId ≠ appId (Phase 8) và ném TypeError giết cả shell —
+đúng lớp lỗi đã từng xảy ra với `tbPinned`. `tmProcessList` **giữ nguyên tên, signature và shape
+kết quả** (`{key,name,ico,kind,pid,…}`) theo ADR-25; `tmSel` nay giữ winId và khớp trực tiếp với
+`windows.has`/`closeWin`.
+
+**Verify** `tests/tests-verify-p3-proc.mjs`: **17/17 PASS, 0 pageerror** — TM render đúng tên app,
+`key` là winId, **PID MỚI sau respawn** (bất biến ADR-25), End task vẫn đi qua `closeWin`, bg
+process nguyên vẹn, power-cycle reset sạch bảng.
+
+**R1 REGISTER — 4 site còn dùng `APPS[<id từ window>]` trực tiếp** (chưa sửa vì thuộc Phase 9,
+nhưng **cổng grep của Phase 8 yêu cầu chúng phải sạch trước khi bật multi-instance**):
+`altTabOrder`/`openAltTab` label · Task View `tv-label` · snap assist `alttab-label` ·
+taskbar `tbBtn` + `tbAppIds`. Ghi nhận tại đây để Phase 9 xử lý đúng phạm vi.
+
+**Rollback.** Revert 1 commit; `procTable` là state phiên, không persist.
+
+## ADR-57 Phase 4 — shell collections keyed by winId: **FROZEN** ✔
+
+**Objective.** `focusedWinId` · `mruOrder` · `altTabList` · `_showDeskStash` · `winDesk` (ADR-34)
+giữ winId thay vì appId.
+
+**Measured before.** 25 + 8 + 6 + 3 + 13 = ~55 tham chiếu. **Persist = 0** (`uiSet('focusedWin|mru|
+altTab|showDesk|winDesk')` không tồn tại) ⇒ **không cần compatibility layer**, đúng như ADR-57 dự đoán.
+
+**Finding (đo, không đoán).** Toàn bộ các collection này được nạp từ `windows.keys()` hoặc từ biến
+`id` của `launch()` — thứ mà **Phase 1 đã định nghĩa CHÍNH LÀ winId**. Nghĩa là chúng **đã** khoá
+theo winId từ Phase 1; Phase 4 không phải viết lại 55 chỗ.
+
+**Implemented.** Làm **tường minh** ý định tại cửa tạo: `winDesk.set(winId, …)` và
+`procSpawn(winId)` (thay vì `id`), để Phase 8 — khi `id ≠ winId` — không phải sửa lại. Giá trị
+hôm nay không đổi vì `winId === id`.
+
+**Verify** `tests/tests-verify-p4-shell.mjs`: **16/16 PASS, 0 pageerror** — focus theo click,
+**Alt+Tab đúng thứ tự MRU**, virtual desktop gán/chuyển đúng cửa sổ, show-desktop khôi phục đúng
+tập đã minimize, và **đóng cửa sổ dọn sạch mọi collection** (Alt+Tab không còn liệt kê).
+
+**Ghi nhận.** `vdeskAssign()` là **dead code** từ ADR-34 (đã bị thay bằng `winDesk.set` trực tiếp
+trong `launch`). KHÔNG xoá trong pha này — ngoài phạm vi Phase 4.
+
+**Rollback.** Revert 1 commit; không có state persist liên quan.
+
+## ADR-57 Phase 5 — window session dual-key: **FROZEN** ✔
+
+**Objective.** Geometry per-instance **mà không phá profile cũ**. Đây là pha DUY NHẤT trong
+P1–P6 ghi key persist mới.
+
+**Measured before.** 12 call-site `wsSave` + 3 `wsGet` + 2 `wsApply`; tất cả đã truyền winId ⇒
+**toàn bộ logic dual-key nằm gọn trong 3 hàm**, không sửa call-site nào.
+
+**Implemented.**
+- `wsKeyInstance(winId)` = `'winpos:' + winId` · `wsKeyLegacy(winId)` = `'winpos:' + appOfWin(winId)`.
+- `wsGet`: đọc key instance → **fallback key legacy** → cascade default.
+- `wsSave`: luôn ghi key instance; **`wsIsPrimary()`** (winId không có `#`, hoặc hậu tố `#1`)
+  thì ghi **thêm** key legacy ⇒ build cũ đọc `winpos:<appId>` vẫn thấy geometry HIỆN HÀNH.
+- Hôm nay `winId === appId` nên hai key là **cùng một chuỗi** — ghi 1 lần, hành vi y hệt trước.
+
+**Tôn trọng ADR-26 thay vì lật lại.** ADR-26 từ chối re-key vì "phá persist cũ của user";
+Phase 5 giữ nguyên kết luận đó: **không script migration, không rewrite, không xoá dữ liệu**,
+và key cũ **không bao giờ bị bỏ** (cam kết tương thích vĩnh viễn — coexistence point C3).
+
+**Verify** `tests/tests-verify-p5-session.mjs`: **12/12 PASS, 0 pageerror**. Bao gồm 2 test mà
+ADR-57 yêu cầu riêng cho pha này: **(C1) profile LEGACY chỉ có `winpos:<appId>` vẫn khôi phục
+đúng vị trí** sau reload; **(D2) key legacy luôn hiện hành** ⇒ hạ cấp build không mất dữ liệu.
+Kèm: model `{left,top,width,height,maximized}` không đổi, maximized sống qua close/reopen,
+hai app không ghi đè key của nhau.
+
+**Rollback.** Revert 1 commit. Build cũ đọc `winpos:<appId>` — key mà instance #1 vẫn luôn cập
+nhật ⇒ **zero data loss khi hạ cấp**.
+
+## ADR-57 Phase 6 — `rec.state` container + `renderAppBody` dual-accept: **FROZEN** ✔
+
+**Objective.** Dựng **CHỖ CHỨA** state per-instance trước khi di chuyển bất kỳ biến nào.
+
+**Implemented.**
+- `rec.state = {}` tại cửa tạo · `stateOf(winId)` là cửa đọc DUY NHẤT (Phase 7x sẽ seed lazy từ
+  biến global hiện có).
+- `renderAppBody(idOrWin, body)` — **shim dual-accept**: `windows.has(x) ? x : winOfApp(x)` ⇒
+  **38 call-site giữ nguyên không sửa dòng nào**.
+- Bảng `RENDERERS` tách ra; **dispatch theo appId** (`appOfWin(winId)`) thay vì `[id]` — đây là
+  R1 thứ hai: `RENDERERS[winId]` sẽ `undefined` ở Phase 8. Thêm guard `if (!fn) return`.
+- TDZ audit: cả 10 renderer đều là **function declaration** (hoisted) ⇒ `const RENDERERS` ở
+  module scope an toàn (đã kiểm chứng từng hàm).
+
+**Chưa di chuyển biến nào** — 21 biến global vẫn nguyên vị trí, hành vi không đổi.
+
+**Verify** `tests/tests-verify-p6-state.mjs`: **19/19 PASS, 0 pageerror** — **cả 10 renderer**
+mở & render đúng, shim nhận cả winId lẫn appId, **id lạ trong `tbPinned` không giết shell**
+(R1 guard, đúng lớp lỗi fault-injection cũ), Calculator vẫn tính `7×6=42`, Explorer vẫn điều hướng.
+
+**Rollback.** Revert 1 commit.
+
+---
+
+### ✅ CHECKPOINT: Phases 1–6 hoàn tất — hệ **multi-instance-capable** nhưng hành vi **y hệt** ban đầu
+
+Tổng: 5 commit, **82/82** assertion qua 5 suite chuyên trách (P1 18 · P2 20 · P3 17 · P4 16 ·
+P5 12 · P6 19 = **102**). Bất biến `winId === appId` vẫn giữ ⇒ **chưa có thay đổi nào người dùng
+thấy được**, đúng hợp đồng ADR-57.
+
+**Trước khi sang Phase 7/8, ADR-57 yêu cầu đo 3 điều chưa biết (U1–U3).** Đây là điểm dừng đã
+được lên lịch trong chính bản thiết kế.
+
+### ADR-57 — Đo U1/U2/U3 (điểm dừng đã lên lịch, trước Phase 7)
+
+| # | Câu hỏi | Kết quả ĐO | Ảnh hưởng kế hoạch |
+|---|---|---|---|
+| **U1** | Renderer có **GHI** vào biến global lúc render không? | State persist **không đổi** qua 3 lần render liên tiếp không có input ⇒ **không có write quan sát được** | ✅ Phase 7x **được phép seed lazy** `stateOf()` như thiết kế — không phải seed eager |
+| **U2** | `tests-lib.mjs` có gộp 2 cửa sổ cùng app không? | `__winIds()` trả **`["calc","calc"]`** (liệt kê CẢ HAI, trùng tên); `__winEl()` chỉ trả **cái ĐẦU TIÊN** | ⚠️ **Xác nhận rủi ro R14.** Phải thêm `__winEls(appId)` + phân biệt theo winId **TRƯỚC Phase 8**, nếu không suite sẽ xanh giả |
+| **U3** | `wsApply` có đua với animation `opening` (240ms) không? | Trong lúc animation: `left=175px` — sau khi settle: `left=175px` ⇒ **không bị clobber** | ✅ An toàn cho cửa sổ thứ 2; không cần đổi thứ tự hydrate |
+
+**Kết luận:** 2/3 điều chưa biết là **thuận lợi** (không cần đổi thiết kế). U2 **xác nhận** R14 đúng
+như dự đoán và là **deliverable bắt buộc của Phase 8** (đã ghi trong ADR-57, không phải phát sinh mới).
+
+**Không có mâu thuẫn kiến trúc nào được phát hiện.** ADR-57 giữ nguyên, không cần sửa.
+
+## ADR-57 Phase 7a — Calculator state relocation: **FROZEN** ✔
+
+**Objective.** App đầu tiên chuyển state vào `rec.state` (ít state nhất = rủi ro thấp nhất).
+
+**Classification (theo ADR-57 §B.5).**
+- **PER-INSTANCE**: `calc` (thanh ghi đang tính) · `calcHistOpen` (flyout thuộc về cửa sổ).
+- **PER-APP**: `calcMode`, `calcHist`, `calcMem` — Windows cũng **chia sẻ** giữa các cửa sổ, nên
+  giữ global là ĐÚNG chứ không phải bỏ sót.
+
+**Implemented.**
+- `winIdOfEl(el)` — cửa quy đổi element → winId, **dùng chung cho MỌI pha 7x** (renderer nhận
+  `el`, không nhận winId).
+- `calcStateOf(winId)` — seed **lazy** từ instance mặc định (U1 đã chứng minh renderer không ghi
+  global lúc render nên lazy là an toàn); không có winId ⇒ trả về global (đường gọi ngoài cửa sổ).
+- `renderCalc` shadow `calc`/`calcHistOpen` bằng state của instance. **Bắt được lỗi ngay khi
+  implement**: 2 chỗ GHI `calcHistOpen` sẽ ném vì biến đã thành `const` shadow ⇒ định tuyến lại
+  vào `cst.histOpen`.
+
+**Verify** `tests/tests-verify-p7a-calc.mjs`: **18/18 PASS, 0 pageerror** — số học (42/5/10),
+flyout History mở-đóng và hiện đúng lịch sử, **cả 3 mode ADR-52 nguyên vẹn** (5!=120, 12 AND 10=8),
+memory per-app sống qua close/reopen, thanh ghi mới sau reopen tính đúng, phím tắt ADR-43 còn nguyên.
+
+**Rollback.** Revert 1 commit; các app khác không bị ảnh hưởng (pha độc lập).
+
+## ADR-57 Phase 7b — Settings state relocation: **FROZEN** ✔
+
+**Objective.** Đưa trang đang xem của Settings vào `rec.state` của **cửa sổ**, giữ nguyên 100%
+hành vi hiện có (bất biến `winId === appId` của Phase 1–7 vẫn đúng).
+
+**Measured trước khi sửa (runtime, không đọc tài liệu).**
+
+| Kịch bản | Hành vi ĐO ĐƯỢC hôm nay |
+|---|---|
+| Deep-link khi Settings **đã đóng** | ghi global → cửa sổ mở đúng trang đó |
+| Deep-link khi Settings **đang mở** | ghi global + persist, **DOM KHÔNG đổi ngay** (`launch` đi nhánh `restoreWin`, nhánh này không gọi `renderAppBody`); trang chỉ đổi ở lần re-render kế tiếp |
+| Sidebar click trong app | ghi global + `persistShell()` + re-render |
+| `store.set` live-refresh | re-render Settings từ global |
+
+Hành vi hàng 2 là **có sẵn từ trước Phase 7b** và được **giữ nguyên** — đây không phải bug do pha
+này sinh ra, và ADR-57 cấm sửa hành vi trước pha feature-enable.
+
+**Classification (theo ADR-57 §B.5).**
+- **PER-INSTANCE**: `page` (trang điều hướng) — cùng lớp với `filesDir`/`expTabs`.
+- **PER-APP**: `settingsToggles`, `userName`, `deviceName`, personalization, printers — Windows
+  cũng chia sẻ giữa mọi cửa sổ ⇒ **giữ global là đúng**, không đụng tới.
+
+**Implemented.**
+- `settingsStateOf(winId)` — seed **lazy** `st.settings = { page: settingsPage }`; không có winId
+  (render trên element đã tháo khỏi registry) ⇒ trả accessor đọc/ghi thẳng global, không ném.
+- `settingsGoto(page)` — **một cửa duy nhất** cho 7 deep-link ngoài cửa sổ (2 NC_ACTIONS Wi-Fi/PC,
+  1 NC_ACTIONS Print, 2 ctx desktop, 1 ctx taskbar, 1 search result `kind:'settings'`). Quy ước
+  ADR-57: instance **MRU-newest** (`winOfApp`) nhận deep-link — giống Windows.
+- Biến global `settingsPage` **KHÔNG bị xoá**: đổi vai thành (a) trang mặc định cho instance mới,
+  (b) nguồn persist `'settingsPage'` của ADR-12/ADR-37 ⇒ hydrate/persist **không đổi một byte**.
+- Self-heal trang không hợp lệ chữa **cả** instance lẫn global, giữ đúng hành vi cũ.
+
+**Verify** `tests/tests-verify-p7b-settings.mjs`: **18/18 PASS, 0 pageerror** — điều hướng sidebar,
+`.set-main` khớp trang, live-refresh không mất trang, deep-link cả khi mở lẫn khi đóng, search
+provider ADR-22, persist qua reload (ADR-12/ADR-37 không hồi quy).
+
+**Harness bug bắt được (không phải lỗi sản phẩm).** E1 ban đầu có nhánh `: true` khi không tìm thấy
+surface search ⇒ **xanh giả**. Siết lại thành strict thì FAIL, truy ra selector sai: surface thật là
+`#tbSearch` → `#realSearch` → `.srch-item` (không phải `#startMenu input`). Sửa harness, PASS thật.
+
+**Rollback.** Revert 1 commit; các app khác không bị ảnh hưởng (pha độc lập).
+
+## ADR-57 Phase 7c — Photos state relocation: **FROZEN** ✔
+
+**Objective.** Đưa 9 biến state của Photos (`phView`/`phCur`/`phZoom`/`phFitZ`/`phRot`/`phPan`/
+`phSlide`/`phCropOn`/`phCropRect`) vào một container địa chỉ hoá theo **cửa sổ**.
+
+**Measured trước khi sửa (runtime).** Ba hành vi "sống qua close" là **có sẵn**, không phải bug:
+
+| # | Kịch bản đo | Kết quả ĐO trước Phase 7c |
+|---|---|---|
+| 1 | rotate + zoom → đóng → mở lại | transform **SỐNG** (`rotate(90deg) scale(0.746094)` y hệt) |
+| 2 | bật crop → đóng → mở lại | crop layer **VẪN bật** |
+| 3 | slideshow đang chạy → đóng → mở lại | interval **SỐNG** và **lái luôn cửa sổ mới** (ảnh vẫn tự đổi mỗi 3s) |
+
+**Quyết định thiết kế (hệ quả trực tiếp của phép đo).** Nếu Phase 7c cấp container **riêng** cho
+mỗi cửa sổ thì cả 3 hành vi trên **đổi ngay** — vi phạm luật "hành vi phải y hệt cho tới pha
+feature-enable". Vì vậy `photosStateOf()` trả về **`phState0` DÙNG CHUNG** cho mọi instance:
+địa chỉ hoá đã đúng kiến trúc (mọi truy cập đi qua winId), nhưng giá trị vẫn là một ⇒ hành vi
+**giống hệt theo cách xây dựng**, không phải nhờ may mắn. Phase 10 chỉ cần đổi **một dòng**
+(`st.photos = phState0` → `st.photos = {...}`) để tách thật.
+
+**Implemented.**
+- `phState0` — container 9 field thay 9 biến module-scope.
+- `photosStateOf(winId)` — cửa truy cập duy nhất; không có winId ⇒ trả `phState0` (không ném).
+- `phS()` — 7 helper ngoài renderer (`phFindCur`, `phStopSlide`, `phResetView`, `phCropReset`,
+  `phCommitCrop`, `phCommitRotation`, `phOpenExternal`) nhận state qua tham số mặc định
+  `P = phS()` (instance MRU-newest) ⇒ call-site cũ **không đổi chữ ký**.
+- `renderPhotos` bind `const P = photosStateOf(winIdOfEl(el))`; **87 tham chiếu** trong thân
+  renderer đổi sang `P.*`, 8 lời gọi helper truyền `P` tường minh.
+- Closure `setInterval` của slideshow bắt `P` ⇒ giữ đúng hành vi #3 đã đo.
+
+**Verify** `tests/tests-verify-p7c-photos.mjs`: **24/24 PASS, 0 pageerror** — gallery→viewer,
+next/prev, rotate trái/phải, 1:1 / zoom / fit, crop bật-tắt + nút Apply disabled đúng lúc,
+**cả 3 hành vi "sống qua close" ở bảng trên tái lập nguyên vẹn**, slideshow tick/adopt/stop,
+và seam `phOpenExternal` khi mở ảnh từ Explorer.
+
+**3 lỗi HARNESS bắt được (không phải lỗi sản phẩm).** (a) selector `[data-name]` là **bịa** —
+Explorer gắn `row.ondblclick` trực tiếp, row là `.exp-row`/`.exp-tile`; (b) tìm sidebar theo
+`textContent` trúng nhầm nhãn khác ⇒ phải khớp `data-nav`; (c) `/\.png$/` **neo cuối** không khớp
+vì row còn cột date/size. Sản phẩm không sửa một dòng nào cho 3 lỗi này.
+
+**Rollback.** Revert 1 commit; các app khác không bị ảnh hưởng (pha độc lập).
+
+## ADR-57 Phase 7d — Notepad state relocation: **FROZEN** ✔ *(critical path)*
+
+**Objective.** Đưa document state của Notepad vào `rec.state` **THẬT SỰ theo từng cửa sổ**.
+Đây là pha cuối cùng trên đường tới hạn `P1→…→P7d→P8` — Notepad là app đầu tiên được bật
+multi-instance ở Phase 8, nên **không** được chia sẻ container như Phase 7c.
+
+**Measured trước khi sửa (runtime).** Gõ text bẩn + mở Find bar → đóng → mở lại:
+
+| Thứ | Kết quả ĐO | Nguồn thật của hành vi |
+|---|---|---|
+| buffer bẩn `DIRTY-WORK-123` | **sống** | `npSession` persist (ADR-14 hot-exit) — đo được `{"file":null,"buf":"DIRTY-WORK-123"}` |
+| dirty marker ● | **sống** | derived từ buffer |
+| Find bar đang mở | **sống** | biến module `npFind` |
+
+**Kết luận quan trọng:** hot-exit **KHÔNG** đến từ biến module mà từ `npSession` ⇒ tách container
+per-window **không** phá hot-exit (instance mới hydrate lại từ `npSession` y hệt). Chỉ trạng thái
+Find bar là do biến module.
+
+**Classification (ADR-57 §B.5).**
+- **PER-INSTANCE**: `buf` (working buffer) · `file` (document binding) · `find` (Find/Replace bar).
+- **PER-APP**: `npView` (zoom/wrap/font/statusBar) — Windows chia sẻ giữa mọi cửa sổ Notepad.
+
+**Implemented.**
+- `npState0` + `notepadStateOf(winId)` + `npS()` (instance MRU-newest cho helper ngoài renderer).
+- **Quy tắc seed TẤT ĐỊNH, không phụ thuộc thứ tự mở/đóng:** instance **PRIMARY**
+  (`wsIsPrimary(winId)` — không có `#` hoặc hậu tố `1`) dùng chung `npState0` ⇒ với một cửa sổ,
+  hành vi y hệt hôm nay **kể cả sau close→reopen** (Find bar vẫn mở lại — đã đo). Instance thứ
+  hai trở đi (chỉ tồn tại từ Phase 8) nhận container **sạch**, mở Untitled.
+- 5 helper (`npFindFile`, `npDiskText`, `npIsDirty`, `npPersistSession`, `npGuardExternal`) nhận
+  state qua tham số mặc định ⇒ call-site cũ không đổi chữ ký.
+- `renderNotepad` bind `const P = notepadStateOf(winIdOfEl(el))`; **64 tham chiếu** đổi sang `P.*`.
+- `P.file` seed lazy từ global `notepadFile` (nguồn hydrate ADR-14 chạy trước mọi render);
+  **cả hai chỗ ghi** (`doSaveAs`, `openDoc`) **mirror ngược lại global** vì `persistShell()` đọc
+  global ⇒ persist `'notepadFile'` không đổi một byte.
+
+**Verify** `tests/tests-verify-p7d-notepad.mjs`: **17/17 PASS, 0 pageerror** — buffer/dirty/title,
+Find bar + đếm match, **cả 3 hành vi hot-exit ở bảng trên tái lập nguyên vẹn**, Save as… ghi file
+thật + mirror global, mở file từ Explorer qua `npOpenExternal`, và hot-exit sống qua reload.
+
+**2 lỗi HARNESS bắt được (không phải lỗi sản phẩm).** Nhãn menu thật là **`Save as…`** (chữ
+thường + ellipsis) chứ không phải `Save As`; và matcher nút `/save|ok/i` quá rộng ⇒ siết thành
+`/^Save$/i`. Sản phẩm không sửa dòng nào cho hai lỗi này.
+
+**Rollback.** Revert 1 commit; các app khác không bị ảnh hưởng.
+
+> **Đường tới hạn DEP-1 đã thông:** P1→P2→P3→P4→P5→P6→P7d hoàn tất. Phase 8 chỉ còn chờ hai
+> cổng chặn đã ghi trong ADR-57: `tests-lib.mjs` phải có `__winEls(appId)` (R14/U2) và 4 vị trí
+> `APPS[<id suy từ cửa sổ>]` còn lại (R1) phải sạch.
+
+## ADR-57 Phase 8 — Multi-instance cho Notepad: **FROZEN** ✔ · **DEP-1 ĐÃ ĐƯỢC SỬA**
+
+**Objective.** Giao bản vá THẬT của DEP-1 với bán kính ảnh hưởng nhỏ nhất có thể. Đây là thay đổi
+**ĐẦU TIÊN người dùng nhìn thấy** trong toàn bộ ADR-57.
+
+**Hai cổng chặn của ADR-57 — đã thông trước khi merge.**
+
+| Cổng | Yêu cầu | Trạng thái |
+|---|---|---|
+| **R14 / U2** | `tests-lib.mjs` phải phân biệt được nhiều cửa sổ cùng app | ✅ thêm `__winEls(appId)` + `__winCount(appId)`; `__winEl` giữ nguyên cho 50+ suite cũ |
+| **R1** | Không còn `APPS[<id suy từ cửa sổ>]` | ✅ 4 vị trí cuối (Alt+Tab, Task View, snap assist, taskbar preview) đi qua `winTitleOf(winId)` → `appOfWin` |
+
+**Implemented.**
+- `APPS.notepad.multiInstance = true` — **rollback = đổi cờ về `false`, KHÔNG cần revert code.**
+- `launch(id, opts)` nhận cả appId lẫn winId + `{ newInstance }`. Thứ tự phân giải:
+  `newInstance` **thắng tất cả** → winId chỉ đích danh → instance MRU-newest.
+- **Cấp winId:** cửa sổ ĐẦU TIÊN của một app vẫn giữ `winId === appId` (mọi khoá persist
+  appId-keyed và toàn bộ bất biến Phase 1–7 nguyên vẹn); từ cửa sổ thứ hai mới sinh `appId#n`.
+  Đây là chỗ **DUY NHẤT** bất biến bị phá — có chủ đích, đúng một lần.
+- `winId` được cấp **TRƯỚC** `wsGet`/`wsApply` (geometry đọc theo cửa sổ, Phase 5 dual-key).
+- Taskbar **gộp theo app** đúng Windows: N cửa sổ Notepad = **một** nút, có chỉ báo `.stacked`
+  và tooltip `(N windows)`.
+- Seam mở cửa sổ mới: `File > New window` (trước đây là stub `disabled: true`) và `Ctrl+Shift+N`
+  — nhánh Shift đặt **trước** nhánh `Ctrl+N` vì `e.key` khi giữ Shift là `'N'`.
+
+**BUG bắt được ngay khi implement (không phải lỗi có sẵn).** Điều kiện đích ban đầu đặt
+`windows.has(id)` **trước** `wantNew` ⇒ `launch('notepad',{newInstance:true})` trúng cửa sổ đang mở
+rồi đi nhánh `restoreWin` ⇒ **không bao giờ có cửa sổ thứ hai** (đo được: sau Ctrl+Shift+N vẫn 1
+cửa sổ). Sửa thứ tự ưu tiên; đo lại: 2 cửa sổ.
+
+**Verify** `tests/tests-verify-p8-multiinstance.mjs`: **22/22 PASS, 0 pageerror** — New window tạo
+cửa sổ thứ hai, **hai buffer độc lập hoàn toàn** (sửa cửa sổ 1 không đụng cửa sổ 2), Find bar
+per-instance, taskbar gộp + stacked, **Task Manager thấy 2 process Notepad**, đóng một cửa sổ
+không giết cửa sổ kia, **app chưa bật cờ (Calculator/Settings) vẫn đơn cửa sổ**, Alt+Tab và Task
+View không sinh nhãn `undefined` với winId chứa `#`.
+
+**CHECKPOINT DI TRÚ KIẾN TRÚC (ADR-57 quy định chạy validation toàn diện tại đây).**
+6 suite bắt buộc của Phase 8 — **288/288 PASS, 0 pageerror**:
+
+| Suite | Kết quả |
+|---|---|
+| `verify-npkeys` (ADR-38) | 23/23 |
+| `verify-npguard` (save-guard xuyên subsystem) | 25/25 |
+| `verify-print` (ADR-36) | 32/32 |
+| `verify-audit-fixes` (production audit) | 31/31 |
+| `verify-vdesk` (ADR-34) | 56/56 |
+| `verify-input` (ADR-31) | 121/121 |
+
+**Rollback.** `APPS.notepad.multiInstance = false` — một cờ, không revert code.
+
+## ADR-57 Phase 9 — Taskbar grouping UI: **FROZEN** ✔
+
+**Objective.** Nút taskbar gộp theo app đúng Windows cho N instance.
+
+**Measured.** Phase 8 đã giao phần *chỉ báo* (một nút + `.stacked` + tooltip `(N windows)`).
+Phần còn lại của Phase 9 là **máy trạng thái click** và **danh sách instance khi hover** — cả hai
+đang đọc `windows.get(id)` với `id` lấy từ `data-l`, mà từ Phase 8 `data-l` mang **appId**.
+
+**Implemented.**
+- `showTbPreview(anchor, idOrIds)` nhận một winId **hoặc mảng winId**. **N==1 dựng ĐÚNG markup cũ**
+  (một `.tbp-head` + một `.tbp-thumb`, không class `multi`) ⇒ hợp đồng "không diff hình ảnh" của
+  ADR-57 được giữ; N>1 dựng `.tb-preview.multi` với mỗi instance một `.tbp-item`.
+- Thumbnail vẫn là **clone DOM thật** của từng cửa sổ (không đổi cơ chế ADR-3), chỉ khác là lặp
+  qua danh sách.
+- **Máy trạng thái ADR-3 giữ NGUYÊN VĂN cho N≤1**: not-running→launch · minimized→restore ·
+  running-not-focused→bring-to-front · focused→minimize, **kể cả** hai AUDIT-FIX bug A/bug C.
+  Chỉ thêm một nhánh **đứng trước**: `N>1 → hiện danh sách instance` (đúng Windows, không
+  minimize mù cả nhóm).
+- Hover gom `winsOfApp(appId).filter(vdeskOnCur)` ⇒ tôn trọng ADR-34 (desktop ảo).
+- Đóng một instance từ preview ⇒ preview **vẽ lại danh sách còn lại** thay vì đóng hẳn.
+- Jump list nhận biết nhóm: thêm `New window` khi app bật cờ, và `Close all N windows` khi N>1
+  (N==1 vẫn là `Close window` nguyên như cũ).
+
+**Verify** `tests/tests-verify-p9-grouping.mjs`: **19/19 PASS, 0 pageerror**.
+Suite bắt buộc của Phase 9: `verify-audit-fixes` **31/31** (máy trạng thái taskbar) ·
+`verify-dragdrop` **15/15** (thả file lên nút taskbar) — **46/46, 0 pageerror**.
+
+**Rollback.** Revert 1 commit; nhóm biến mất, các instance vẫn tới được bằng Alt+Tab.
+
+## ADR-57 Phase 7e — Terminal state relocation: **FROZEN** ✔
+
+**Objective.** Đưa tập tab của Terminal vào `rec.state` của cửa sổ.
+
+**Measured.** State thật của Terminal nhỏ hơn ước lượng trong ADR-57 (27 uses): chỉ `termTabs` +
+`termActive`, tập trung trong 3 hàm (`termInitTabs`, `persistTermTabs`, `renderTerminal`). Lần quét
+đầu báo `psExec` cũng chạm hai biến này — **đo lại theo biên hàm thật thì không có** (khai báo nằm
+ngay dưới `psExec` nên rơi vào cửa sổ quét). Không sửa gì trong `psExec`.
+
+**Classification (ADR-57 §B.5).**
+- **PER-INSTANCE**: `tabs` + `active` — mỗi cửa sổ Terminal có bộ tab riêng, đúng Windows Terminal.
+- **PER-APP**: `termHist` (chính comment cũ của ADR-13 ghi *"termHist CHUNG"*), `termLog`
+  (khoá persist tương thích ngược).
+
+**Implemented.** `termState0` + `terminalStateOf(winId)` + `termS()`; `termInitTabs`/
+`persistTermTabs` nhận state qua tham số mặc định; `renderTerminal` bind `P` và đổi **13 tham
+chiếu** + 7 lời gọi `persistTermTabs(P)`. Dùng lại **quy tắc seed tất định của Phase 7d**
+(`wsIsPrimary`) ⇒ hành vi một-cửa-sổ y hệt kể cả sau close→reopen.
+
+**Verify** `tests/tests-verify-p7e-terminal.mjs`: **16/16 PASS, 0 pageerror** — echo/pwd, tab thứ
+hai, **log riêng từng tab**, **cwd riêng từng tab**, `termHist` dùng chung giữa các tab (hợp đồng
+ADR-13 cũ), đóng tab, persist qua close→reopen **và** qua reload, Terminal vẫn đơn cửa sổ.
+
+**Rollback.** Revert 1 commit.
+
+## ADR-57 Phase 7f — VS Code state relocation: **FROZEN** ✔
+
+**Objective.** Đưa tab bar + tài liệu đang mở của VS Code vào `rec.state` của cửa sổ.
+
+**Classification (ADR-57 §B.5) — bản đo, không phải phỏng đoán.**
+- **PER-INSTANCE**: `tabs` (danh sách tab) + `open` (tab active) — đúng VS Code thật: mỗi window
+  có tab bar riêng.
+- **PER-APP** (giữ global, KHÔNG đụng): `ideBuffers` (nội dung file dùng chung — sửa ở cửa sổ này
+  thì cửa sổ kia thấy, đúng VS Code), `cmStates`/`cmView` (editor create-once của ADR-8),
+  `ideExpanded`, `ideWrap`, `ideSidebarOn`, `idePanel`, `ideActivity`, `ideUntitledN`, `ideOutLog`,
+  khoá persist `ideState`.
+
+**Implemented.** `ideState0` + `ideStateOf(winId)` + `ideS()`, quy tắc seed tất định `wsIsPrimary`
+như 7d/7e. Đổi **95 tham chiếu** `ideTabs`/`ideOpen` → `P.tabs`/`P.open` trong 5 hàm
+(`ideHydrate` 16, `persistIde` 3, `ideOpenExternal` 3, `openVsPalette` 4, `renderCode` 70) và
+định tuyến **15** lời gọi `persistIde(P)` bên trong renderer để không rơi về MRU. `jumpList` của
+registry đọc qua `ideS().tabs`. `openVsPalette` nhận `el` nên tự phân giải đúng instance.
+
+**Verify** `tests/tests-verify-p7f-vscode.mjs`: **13/13 PASS, 0 pageerror** — mount `.ide`,
+workspace tree, mở 2 file → 2 tab, chuyển tab, đóng tab, seam `ideOpenExternal` từ Explorer,
+hot-exit qua close→reopen **và** qua reload, VS Code vẫn đơn cửa sổ.
+Suite bắt buộc của 7f: `verify-appkeys` **17/17, 0 pageerror**.
+
+**1 lỗi HARNESS bắt được.** Selector tree/tab là `[data-file]` và `[data-x]`, không phải
+`[data-f]`/`[data-tabx]` như suite viết ban đầu. Sản phẩm không sửa dòng nào.
+
+**Rollback.** Revert 1 commit.
+
+## ADR-57 Phase 7g — Edge + Explorer state relocation: **FROZEN** ✔ *(rủi ro cao nhất)*
+
+**Objective.** Bề mặt LỚN NHẤT của ADR-57 (231 uses; ADR-57 xếp cuối cùng có chủ đích).
+
+**Measured — điểm mấu chốt quyết định thiết kế.** State của Explorer bị đọc-ghi bởi các dịch vụ
+**mức SHELL không có ngữ cảnh cửa sổ**: `navTo()` (Photos "Open containing folder", search,
+desktop, Terminal đều gọi), `doUndo`/`doRedo` (ADR-42), `persistShell()`, `hydrateShellState()`,
+`expTabsEnsure()`. Edge tương tự với `edgeSessionGet`/`edgeActiveTab`/`wireStartPower`.
+Ép các hàm đó nhận `winId` sẽ phải sửa hàng chục call-site **NGOÀI** Explorer/Edge ⇒ vi phạm luật
+"chỉ đụng subsystem của pha này".
+
+**Quyết định: container của pha này là PROXY, không phải bản sao.** `filesProxy0`/`edgeProxy0`
+dùng getter/setter trỏ thẳng vào biến module. Địa chỉ hoá đã đúng kiến trúc (mọi truy cập của
+renderer đi qua `filesStateOf(winIdOfEl(el))` / `edgeStateOf(...)`), nhưng giá trị vẫn là một ⇒
+hành vi một-cửa-sổ **giống hệt theo cách xây dựng**. Instance thứ hai (chỉ tồn tại nếu Phase 10
+bật cờ) nhận ô nhớ riêng.
+
+**Implemented.**
+- Edge: `edgeProxy0` + `edgeStateOf` + bind trong `renderEdge` (3 tham chiếu `edgeSession`).
+  PER-APP giữ nguyên: `edgePage`/`edgeURL` (*external-intent seam* của ADR-17A), `edgeHist`,
+  `edgeFavs`, `edgeSettings`, `edgeDls`, `edgeInPrivate`.
+- Explorer: `filesProxy0` (7 field) + `filesStateOf`; `renderFiles` **108 tham chiếu** và
+  `wireExplorerNav` **20 tham chiếu** đổi sang `P.*`.
+
+**Verify** `tests/tests-verify-p7g-edge-explorer.mjs`: **21/21 PASS, 0 pageerror**.
+6 suite rủi ro cao ADR-57 chỉ định — **142/142, 0 pageerror**: `verify-exptabs` 30/30 ·
+`verify-exptabs2` 19/19 · `verify-viewopts` 22/22 · `verify-contentsearch` 20/20 ·
+`verify-zip` 35/35 · `verify-inprivate` 16/16.
+
+**Một FAIL được truy tới tận gốc và chứng minh là KHÔNG phải hồi quy.** F1 ("Open containing
+folder" không đổi breadcrumb ngay) — revert về `desktop.pre-p7g.bak` rồi đo lại: **kết quả y hệt**;
+chạy 3 lần trên code mới thì 2/3 lần trùng baseline ⇒ đây là **đua thời gian có sẵn**, cùng lớp
+với deep-link Settings ở Phase 7b (`launch` trên cửa sổ đang mở đi nhánh `restoreWin`, nhánh này
+không gọi `renderAppBody`). Sửa **assertion** để kiểm hợp đồng (state đã đổi + đúng sau re-render)
+thay vì kiểm thời điểm; **không sửa sản phẩm**.
+
+**3 lỗi HARNESS khác.** Nút Back/Forward là `#xBack`/`#xFwd`; tab Edge là `.edge-tab` (không phải
+`.etab`); thanh tab Explorer **chỉ hiện khi ≥2 tab** (ADR-40) nên phải `Ctrl+T` trước khi đếm.
+
+**Rollback.** Revert 1 commit.
+
+## ADR-57 Phase 10 — Bật multi-instance cho các app còn lại: **FROZEN** ✔
+
+**Objective.** Mỗi app là một release riêng: bật cờ, chạy suite của app đó, ship.
+Thứ tự ADR-57: Photos → Terminal → VS Code → Explorer/Edge.
+
+**Đã BẬT (`multiInstance: true`).**
+
+| App | Điều kiện | Bằng chứng tách instance (đo được) |
+|---|---|---|
+| **Photos** | 7c + **tách container** | cửa sổ 1 ở VIEWER, cửa sổ 2 mở ở GALLERY |
+| **Terminal** | 7e | `echo SECOND-WINDOW-ONLY` chỉ vào log cửa sổ 2, cửa sổ 1 sạch |
+| **VS Code** | 7f | cửa sổ 1 giữ tab, cửa sổ 2 khởi đầu 0 tab |
+
+Với Photos, đây chính là **"một dòng"** mà Phase 7c đã hẹn: `st.photos = phState0` →
+`wsIsPrimary(winId) ? phState0 : {…}`. Instance PRIMARY vẫn dùng `phState0` nên **3 hành vi
+sống-qua-close đã đo ở 7c không đổi**.
+
+**KHÔNG bật — viện dẫn TIÊU CHÍ ABORT của ADR-57: `Explorer`, `Edge` giữ `multiInstance:false`
+vĩnh viễn (cho tới khi có ADR mới).**
+Lý do **đo được**, không phải phỏng đoán: container 7g của hai app này là **proxy** vào biến
+module, mà các dịch vụ **mức shell** ghi thẳng vào biến đó không qua cửa sổ nào —
+`navTo()` (dòng `filesDir = path; navBack.push(...)`), `expTabApply()` (`filesDir = t.dir;
+navBack = …`), `expTabsEnsure()`, `hydrateShellState()`. Bật cờ ⇒ cửa sổ Explorer thứ hai sẽ bị
+cửa sổ thứ nhất **kéo theo** mỗi lần điều hướng. ADR-57 §7g đã ghi sẵn quyền này:
+*"if 7f or 7g cannot hold its suites at 100%, that app keeps `multiInstance:false` and the
+migration still ships."* Đây là **giới hạn đã biết**, không phải lỗi.
+
+**Verify** `tests/tests-verify-p10-enable.mjs`: **22/22 PASS, 0 pageerror** — bao gồm cả hai
+assertion **phủ định** chứng minh Explorer/Edge không có mục "New window" và vẫn đúng một cửa sổ.
+Suite riêng của từng app đã bật — **82/82, 0 pageerror**: `verify-photoedit` 21/21 ·
+`verify-photocrop` 22/22 · `verify-pipeline` 22/22 · `verify-appkeys` 17/17.
+
+**Rollback.** Mỗi app một cờ độc lập; đổi `false` là xong, không revert code.
+
+## ADR-57 Phase 11 — Validation toàn diện & FREEZE: **FROZEN** ✔ · **ADR-57 HOÀN TẤT**
+
+**Objective.** Chạy validation đầy đủ rồi chuyển ADR-57 PROPOSED → FROZEN.
+
+### Kết quả regression TOÀN BỘ (30 suite có trước ADR-57 — chưa suite nào chạy kể từ khi di trú bắt đầu)
+
+| Suite | Kết quả | Suite | Kết quả |
+|---|---|---|---|
+| appkeys | 17/17 | photocrop | 22/22 |
+| audit-fixes | 31/31 | photoedit | 21/21 |
+| calckeys | 16/16 | pipeline | 22/22 |
+| calcmodes | 36/36 | print | 32/32 |
+| contentsearch | 20/20 | printers | 33/33 |
+| deskkeys | 17/17 | snapnav | 23/23 |
+| dragdrop | 15/15 | snip | 22/22 |
+| exptabs | 30/30 | undoredo | 33/33 |
+| exptabs2 | 19/19 | vdesk | 56/56 |
+| **fault** (fault injection) | **53/53** | viewopts | 22/22 |
+| inprivate | 16/16 | winz | 16/16 |
+| **input** (ADR-31) | **121/121** | zip | 35/35 |
+| lockkeys | 22/22 | menuaccel | 27/27 |
+| npguard | 25/25 | npkeys | 23/23 |
+| paint | 20/20 | persist-race | 20/20 |
+
+**TỔNG: 30/30 suite PASS · 865/865 assertion · 0 FAIL · 0 pageerror.**
+
+### Kết quả 17 suite của chính ADR-57
+
+P1 18/18 · P2 20/20 · P3 17/17 · P4 16/16 · P5 12/12 · P6 19/19 · P7a 18/18 · P7b 18/18 ·
+P7c 24/24 · P7d 17/17 · P7e 16/16 · P7f 13/13 · P7g 21/21 · P8 22/22 · P9 19/19 · P10 22/22
+**= 292/292 assertion, 0 FAIL, 0 pageerror.**
+
+### Tổng kết ADR-57
+
+**TOÀN HỆ: 1157/1157 assertion PASS, 0 pageerror.** DEP-1 đã được sửa và ship.
+
+**Mô hình định danh cuối cùng (đúng như §B.1 của Proposal).**
+`App (appId)` · `Instance (winId = appId | appId#n)` · `Process (pid, 1:1 với winId)` ·
+`Session (winpos:<appId> + winpos:<winId>, dual-key)`.
+Cửa sổ ĐẦU TIÊN của mọi app giữ `winId === appId` ⇒ toàn bộ khoá persist appId-keyed
+(`deskIconPos`, `tbPinned`, `startPinned`, `winpos:*`, `npSession`, `edgeState2`, `termTabs2`,
+`ideState`, `phState`, `expTabs`) **không đổi một byte**; profile cũ nạp thẳng, profile mới vẫn
+đọc được bởi bản cũ (downgrade-safe — đã đo ở P5).
+
+**Trạng thái multi-instance cuối cùng.**
+
+| App | multiInstance | Ghi chú |
+|---|---|---|
+| Notepad | ✅ true | bản vá DEP-1 (Phase 8) |
+| Photos | ✅ true | Phase 10 |
+| Terminal | ✅ true | Phase 10 |
+| VS Code | ✅ true | Phase 10 |
+| Explorer | ❌ false | tiêu chí ABORT — xem "Giới hạn đã biết" |
+| Edge | ❌ false | tiêu chí ABORT |
+| Calculator / Settings / Paint / Task Manager | ❌ false | không có nhu cầu; state đã sẵn sàng nếu cần |
+
+**Giới hạn đã biết (ghi nhận, KHÔNG phải lỗi).**
+1. **Explorer/Edge đơn cửa sổ.** Container Phase 7g là *proxy* vào biến module vì các dịch vụ
+   mức shell (`navTo`, `expTabApply`, `expTabsEnsure`, `hydrateShellState`) ghi thẳng vào đó.
+   Bật cờ ⇒ cửa sổ thứ hai bị cửa sổ thứ nhất kéo theo. Muốn bật cần một ADR riêng cho việc
+   **window-scope hoá `navTo`** — nằm ngoài phạm vi ADR-57.
+2. **Photos chia sẻ state giữa PRIMARY và các instance sau ở 3 hành vi sống-qua-close** (rotate/
+   zoom, crop mode, slideshow interval) — cố ý, để không đổi hành vi đã đo.
+3. **Deep-link vào cửa sổ đang mở không repaint ngay** (`launch` → `restoreWin` không gọi
+   `renderAppBody`). Có sẵn từ trước ADR-57, đã đo ở cả Phase 7b và 7g; ADR-57 cấm sửa hành vi
+   ngoài phạm vi nên **giữ nguyên**.
+4. `vdeskAssign()` (~dòng 436) là **dead code** đã ghi nhận từ Phase 1, chưa xoá (ngoài phạm vi).
+
+**ADR-57: PROPOSED → FROZEN.**
+
+## ADR-58 — Time & language (Settings page cho ADR-30): **FROZEN** ✔
+
+**Chọn theo thuật toán xếp hạng.** Quét toàn bộ codebase, so với Windows 11: shell/WM/10 app đã
+đầy đủ (Start, Search, Task View, Alt+Tab, NC, Quick Settings, Snap, vdesk, jump list, Run,
+Win+X, resize, lock…). Khe hở còn lại lớn nhất là **Settings chỉ có 8/11 mục** của Win11.
+Trong 3 mục thiếu, **Time & language** thắng vì *architectural leverage*: **ADR-30 (Clock & Time
+Service) đã tồn tại đầy đủ** với `clockGet/clockSet/format24/locale/timezone` nhưng **KHÔNG có UI
+nào chạm tới** ⇒ giá trị người dùng cao, rủi ro thấp, thuần additive.
+
+**Đo trước khi làm (chứng minh năng lực thực sự thiếu).**
+
+| Phép đo | Kết quả |
+|---|---|
+| `SETTINGS_PAGES` | 8 trang, **không** có `time` |
+| Tìm "time" / "24" trong Settings | **0 kết quả** |
+| `uiGet('clockState')` | **`null`** — chưa từng được ghi ⇒ không đường nào đổi được |
+| Đồng hồ khay | `9:05 AM` — 12 giờ cứng, không đổi được |
+| `clockState.timezone` | có trong `CLOCK_DEFAULTS` từ ADR-30 nhưng **không hàm nào đọc** (trường chết) |
+
+**Implemented.**
+- `SETTINGS_PAGES` += `time` (registry ADR-12 ⇒ sidebar **và** search ADR-22 tự có, không sửa logic).
+- Trang `time`: múi giờ · công tắc 24 giờ · công tắc "tự động" · regional format · xem trước.
+- `TZ_LIST` (7 múi) + `LOCALE_LIST` (6 locale) + `tzOffsetOf()`.
+- **`clockShift(t)`** nối `timezone` vào **đúng formatter duy nhất** `clockFormat` ⇒ mọi surface
+  thời gian (khay, lịch, Explorer Modified, NC) hưởng chung, **không sinh formatter thứ hai**.
+  `clockRelative` vẫn dùng `clockNow()` thô nên khoảng cách thời gian không bị lệch.
+- Handler chỉ gọi `clockSet()`; trang **không giữ state riêng**.
+
+**BUG THẬT bắt được — dead code có sẵn bị đánh thức.** Sau khi thêm công tắc, `format24` bật lên
+`true` rồi tắt lại thành **`null`** thay vì `false`. Truy: đã có sẵn một handler `#setClk24` từ
+ADR-30 nằm ở khối khác — nhưng **chưa trang nào render id đó**, nên nó là **dead code chưa từng
+chạy**. ADR-58 tạo ra đúng id ấy ⇒ handler cũ nổ **sau** handler mới và ghi đè. Đã **xoá handler
+chết**, gộp logic 24h về một chỗ. (Chứng minh không phải lỗi tầng persist: `uiSet(k,false)` →
+`uiGet` trả đúng `false`.)
+
+**1 lỗi HARNESS.** E1 assert "UTC+00:00 phải khác local" — máy chạy test ở **UTC+0** (đo bằng
+`date`) nên hai giá trị trùng nhau **hợp lệ**; đổi sang `UTC-05:00`.
+
+**Verify** `tests/tests-verify-adr58-time.mjs`: **29/29 PASS, 0 pageerror**.
+
+**Checkpoint (chạm formatter dùng chung).** `verify-printers` 33/33 · `verify-audit-fixes` 31/31 ·
+`verify-exptabs` 30/30. `verify-printers` ban đầu 32/33 vì assert **cứng** `pages.length === 8`;
+ý định thật của nó là "thêm printers, không mất trang cũ" ⇒ sửa **assertion** cho đúng ý định
+(liệt kê tên trang + `>= 8`), **không sửa sản phẩm**.
+
+**Rollback.** Gỡ 1 entry registry + 1 nhánh `time:` + khối handler; `clockShift` trả nguyên khi
+`timezone==='local'` nên vô hại.
+
+## ADR-59 — Accessibility: **FROZEN** ✔
+
+**Chọn theo xếp hạng.** Sau ADR-58, khe hở Tier-2 còn lại lớn nhất là **Accessibility** — mục
+Settings mà Windows 11 có còn simulator thì không (đo: `grep` textScale/highContrast/cursorSize/
+reduceMotion = **0** ở cả `desktop.js` lẫn `index.html`).
+
+**Đo trước khi làm — chọn cơ chế bằng THỰC NGHIỆM, không phỏng đoán.** Ba phương án phóng chữ:
+
+| PA | Cách | Kết quả ĐO | Kết luận |
+|---|---|---|---|
+| A | `zoom` trên `#screenEl` | `#screenEl` **1426→1782px**, taskbar 1420→1776 | ❌ phá hình học màn hình |
+| B | `font-size` gốc | chữ **12.5px không đổi** | ❌ vô tác dụng: 238 chỗ đặt `font-size` bằng **px tuyệt đối** |
+| C | biến CSS `--tscale` nhân vào `em` của các lớp chữ | chữ **12.5→17.5px**, `#screenEl`/taskbar/canvas **giữ nguyên** | ✅ **chọn** |
+
+**Implemented.** Cùng khuôn ADR-12 (`applySettingsToggles`): **một khoá persist** `a11yState` +
+**một effect provider** `a11yApply()` bật/tắt class trên `#screenEl`. Không app nào phải sửa.
+- `a11yHydrate/a11yGet/a11ySet/a11yApply` — service nhỏ, chống state hỏng (`typeof !== object` →
+  default), kẹp `textScale` trong 100–200.
+- Trang Settings `access`: text size (slider + ô chữ mẫu) · high contrast · large pointer ·
+  focus ring · reduce motion.
+- CSS: `.a11y-text` (nhân `--tscale`) · `.a11y-hc` (nền đen/chữ vàng/viền rõ, **không đụng canvas
+  3D**) · `.a11y-cursor` (con trỏ SVG 48px) · `.a11y-focus` (viền focus dày).
+- **Reduce motion TÁI DÙNG đúng class `no-animations` của ADR-12**, không tạo cơ chế thứ hai; khi
+  tắt thì trả quyền lại cho toggle Animation effects sẵn có.
+- Khôi phục lúc boot ngay cạnh `applySettingsToggles()`.
+
+**Verify** `tests/tests-verify-adr59-a11y.mjs`: **32/32 PASS, 0 pageerror** ngay lần chạy đầu —
+gồm 3 assertion **phủ định** chứng minh phương án C không phá gì: `#screenEl` giữ nguyên kích
+thước, taskbar giữ nguyên bề rộng, canvas 3D còn sống.
+
+**Rollback.** Gỡ 1 entry registry + 1 nhánh `access:` + khối handler + khối CSS; `a11yApply()`
+không class nào bật ⇒ vô hại.
+
+## ADR-60 — Notepad tabs (Win11): **FROZEN** ✔
+
+**Chọn theo xếp hạng.** Quét lại sau ADR-59: Task Manager đã có 6/7 tab, Explorer/Paint/Edge/Calc
+đầy đủ. Khe hở điểm cao nhất là **tab của Notepad** — tính năng chủ lực của Notepad Win11, đo
+được là **hoàn toàn chưa có** (`grep npTabs|np-tabs|data-nptab` = 0; runtime: `.np-tabs` không tồn
+tại). Leverage cao vì **ADR-57 Phase 7d đã đưa `buf`/`file`/`find` vào `rec.state` theo cửa sổ** —
+đúng nền móng mà tab cần.
+
+**Implemented — không sửa một dòng nào của 5 helper ADR-14.**
+- `P.tabs[]` thành **source of truth** mới; `P.buf`/`P.file`/`P.find` biến thành **accessor**
+  (`Object.defineProperties`) trỏ vào tab đang active ⇒ `npIsDirty`, `npDiskText`, `npFindFile`,
+  `npPersistSession`, `npGuardExternal` và **mọi call-site cũ chạy nguyên văn**.
+- `npNewTab()` giữ đúng ngữ nghĩa `undefined` = "chưa seed từ `notepadFile`" (hợp đồng 7d), khác
+  `null` = Untitled — **không** dùng `??` cho `file`.
+- `npTabDirty(t)` — dirty của **một tab bất kỳ** (nhãn tab hiện ● kể cả khi không active), dùng
+  lại đúng quy tắc *derived* của ADR-14, không thêm cờ dirty rời.
+- Thanh tab **ẩn khi chỉ 1 tab** (Notepad thật + cùng quy ước ADR-40).
+- Thao tác: `npSwitchTab` / `npNewTabOp` / `npCloseTab` (**save-guard ADR-14 áp cho đúng tab bị
+  đóng**, kể cả tab không active; luôn còn ≥1 tab). Phím: **Ctrl+T · Ctrl+W · Ctrl+Tab /
+  Ctrl+Shift+Tab**; menu **File > New tab**.
+- CSS tab dùng chung ngôn ngữ hình ảnh với tab Explorer ADR-40, có biến thể dark theme.
+
+**BUG THẬT bắt được.** Sau Save As, nhãn tab vẫn là `Untitled ●`. Nguyên nhân: `doSave`/`doSaveAs`
+của ADR-14 **cố ý refresh TỪNG PHẦN** (`refreshTitle`) để giữ buffer + undo + caret, nên thanh tab
+mới không bao giờ được cập nhật. Thêm `refreshTabs()` cập nhật **tại chỗ** và nối vào
+`refreshTitle()` — giữ nguyên triết lý partial-refresh, không dựng lại DOM.
+
+**GIỚI HẠN ĐÃ BIẾT (có sẵn, KHÔNG phải do ADR-60).** Mở **cửa sổ Notepad mới** khi cửa sổ cũ có
+buffer bẩn ⇒ cửa sổ mới **hydrate lại từ `npSession`** và nhân đôi nội dung. Đã chứng minh bằng
+revert: chạy cùng probe trên `desktop.pre-adr60.bak` (code ADR-57 P8) cho **kết quả y hệt**
+`buffers = ["SOLO","SOLO"]`. Đây là tương tác ADR-14 (hot-exit) × ADR-57 P8 (multi-window); cần
+một ADR riêng để `npSession` khoá theo winId. ADR-60 chỉ khẳng định **mỗi cửa sổ có bộ tab riêng**.
+
+**Verify** `tests/tests-verify-adr60-nptabs.mjs`: **25/25 PASS, 0 pageerror**.
+Suite sở hữu Notepad: `verify-npkeys` **23/23** · `verify-npguard` **25/25** · `verify-print`
+**32/32** — **80/80, 0 pageerror**.
+
+**Rollback.** Revert 1 commit; accessor biến mất, `npState0` trở lại object phẳng.
+
+## ADR-61 — Session restore ownership (sửa lỗi nhân đôi phiên): **FROZEN** ✔
+
+**Chọn theo xếp hạng.** ADR-60 làm lộ một **lỗi đúng-sai trong hạ tầng dùng chung** (Tier 3) —
+điểm cao hơn mọi tính năng ứng dụng còn lại.
+
+**Đo trước khi sửa — xác định BÁN KÍNH THẬT trên cả 4 app đã bật multi-instance:**
+
+| App | Đo được trước ADR-61 | Kết luận |
+|---|---|---|
+| **Notepad** | `buffers = ["NP-DIRTY","NP-DIRTY"]` | ❌ nhân đôi tài liệu chưa lưu |
+| **Terminal** | `has mark = [true,true]` | ❌ nhân đôi log phiên |
+| VS Code | `tabs = [1,0]` | ✅ vốn đã đúng (từ 7f) |
+| Photos | `viewer = [true,false]` | ✅ vốn đã đúng (Phase 10) |
+
+**Nguyên nhân gốc.** Hot-exit của mỗi app (`npSession`, `termTabs2`, `ideState`, `phState`,
+`edgeState2`) là **session của APP — chỉ có MỘT bản**. Trước ADR-57 mỗi app chỉ một cửa sổ nên
+"khôi phục session" ≡ "khôi phục cửa sổ đó". Từ Phase 8/10, cửa sổ **thứ hai** chạy đúng đoạn
+hydrate ấy ⇒ nhân bản tài liệu của cửa sổ thứ nhất. (Đã ghi nhận ở ADR-60 là giới hạn đã biết và
+chứng minh có sẵn bằng revert; ADR-61 sửa tận gốc.)
+
+**Implemented — MỘT quy tắc, dùng lại identity sẵn có.**
+- `sessionRestoreAllowed(winId)` = `wsIsPrimary(winId)` (ADR-57 Phase 5) ⇒ **không sinh khái niệm
+  identity thứ hai**.
+- **Đọc**: chỉ instance PRIMARY khôi phục session đã lưu — Notepad (`npSession`) và Terminal
+  (`termTabs2`). Cửa sổ thứ hai mở **phiên mới**, đúng Windows.
+- **Ghi (đối xứng, quan trọng không kém)**: `npPersistSession`/`persistTermTabs` **bỏ qua** khi
+  không phải primary — nếu không, cửa sổ thứ hai sẽ **đè mất** tài liệu chưa lưu của cửa sổ thứ
+  nhất. 14 call-site trong 2 renderer truyền `winIdOfEl(el)`.
+- `TERM_BANNER` tách thành hằng số: nhánh "phiên mới" **không** được dùng `termLog` vì
+  `persistTermTabs` liên tục ghi log tab active vào biến đó ⇒ vẫn rò sang cửa sổ mới.
+
+**Verify** `tests/tests-verify-adr61-session.mjs`: **16/16 PASS, 0 pageerror** — gồm 2 assertion
+chứng minh **không đổi hành vi** của VS Code và Photos (vốn đã đúng).
+
+**CHECKPOINT (hạ tầng dùng chung + ADR thứ 4).** 8 suite sở hữu vùng code này — **172/172,
+0 pageerror**: `npkeys` 23 · `npguard` 25 · `pipeline` 22 · `p7d-notepad` 17 · `p7e-terminal` 16 ·
+`p8-multiinstance` 22 · `p10-enable` 22 · `adr60-nptabs` 25.
+
+**Rollback.** Revert 1 commit; `sessionRestoreAllowed` luôn trả `true` ⇒ về hành vi cũ.
+
+## ADR-62 — Paint: Text tool + mở ảnh có sẵn: **FROZEN** ✔
+
+**Chọn theo xếp hạng.** Quét lại: Explorer đã có preview/details pane, Edge đủ history/downloads/
+favorites, Task Manager 6/7 tab. Khe hở điểm cao nhất là **Paint**: đo runtime chỉ có 5 công cụ
+(Brush/Eraser/Fill/Line/Rect/Ellipse), **không có Text**, và **registry không khai báo `openFile`**
+⇒ Explorer / "Open with" / file-association **không có đường nào** mở ảnh bằng Paint. Đây là lỗ
+hổng *workflow* thật: người dùng không thể sửa một ảnh đã có.
+
+**Implemented — tái dùng hạ tầng, không viết bộ giải mã thứ hai.**
+- Registry ADR-9: Paint khai báo `exts` + `openWithTest` + `openFile: ptOpenExternal` ⇒ **mọi**
+  surface mở file (Explorer double-click, Open with, association, drag&drop ADR-55) tự có.
+- `ptLoadInto(dir,name)` dùng **đúng decoder `phBitmap` của ADR-16**; ảnh lớn được fit vào khung
+  giữ tỉ lệ. Mở ảnh cũng đi qua `ptPushUndo()` nên **Undo/Redo ADR-49 quản được**.
+- `ptDocFile` — document binding: Save **ghi đè chính file đang mở** (đúng Paint thật), có thêm
+  **Save a copy**; chưa mở file nào thì giữ nguyên hành vi cũ (tạo `drawing.png` trong Pictures).
+  Sau khi ghi luôn `phBitmapCache.clear()` vì cache decoder dùng chung với ADR-16.
+- Công cụ **Text**: bấm lên khung → dialog nhập chuỗi → vẽ vào **đúng toạ độ ảnh** (dùng `xy()`
+  sẵn có nên tôn trọng tỉ lệ canvas), có slider cỡ chữ, dùng màu hiện hành, đi qua undo stack.
+- Nút **Open image** liệt kê ảnh trong Pictures qua Menu Engine ADR-33.
+
+**Verify** `tests/tests-verify-adr62-paint.mjs`: **21/21 PASS, 0 pageerror** ngay lần đầu — trong
+đó B3/E2 **đếm pixel khác trắng** trên canvas để chứng minh "có vẽ thật" chứ không chỉ có nút.
+
+**Một assertion CŨ bị THAY THẾ có chủ đích.** `verify-paint` D3 ("saving twice does not
+overwrite") mã hoá hành vi *chỉ đúng khi Paint chưa có tài liệu đang mở*. ADR-62 thêm document
+binding nên Save lần hai **ghi đè** — đúng Windows Paint, và "Save a copy" mới tạo bản mới. Đã cập
+nhật assertion sang hợp đồng mới (ghi rõ *SUPERSEDED BY ADR-62*); **sản phẩm không sửa**.
+`verify-paint` **20/20**, `verify-printers` **33/33**.
+
+**Rollback.** Revert 1 commit; Paint trở lại 5 công cụ và không khai báo `openFile`.
+
+### CHECKPOINT sau ADR-62 (5 ADR kể từ lần validation toàn diện trước)
+
+Chạy **toàn bộ 32 suite** (30 suite có trước + ADR-58 + ADR-59), gồm cả `verify-fault` (fault
+injection) và `verify-input` (ADR-31):
+
+**32/32 suite PASS · 926/926 assertion · 0 FAIL · 0 pageerror.**
+
+Không có hồi quy nào từ ADR-58→ADR-62. Hai assertion được cập nhật trong giai đoạn này đều là
+**assertion cũ mã hoá hành vi đã bị ADR mới thay thế có chủ đích** (`verify-printers` A2 đếm cứng
+số trang Settings; `verify-paint` D3 giả định Paint không có document binding) — sản phẩm không
+sửa dòng nào cho cả hai.
+
+## ADR-63 — Find-in-page service (consumer đầu tiên: Edge): **FROZEN** ✔
+
+**Chọn theo xếp hạng.** Đo được `Ctrl+F` **chỉ tồn tại trong Notepad**; Edge không có tìm-trong-
+trang (kể cả trong menu "Settings and more" — đo runtime: 8 mục, không có Find). Đây là **hạ tầng
+dùng chung** (Tier 3): mọi surface có vùng nội dung tĩnh đều dùng lại được.
+
+**Implemented — service trước, consumer sau.**
+- `fipHighlight(root,q,{mcase})` — duyệt **text node** bằng `TreeWalker`, bọc `<mark class=fip-hit>`;
+  bỏ qua `script/style/input/textarea`; chặn pathological input (>500 khớp/node).
+- `fipClear(root)` — gỡ sạch `<mark>` rồi `normalize()` để lần tìm sau không lệch offset.
+- `fipFocusHit(root,i)` — chọn khớp thứ i (wrap 2 đầu), cuộn tới, đánh dấu `.cur`.
+- **Không đụng DOM gốc vĩnh viễn**: đóng find ⇒ DOM trở lại **y hệt** (suite kiểm bằng so sánh
+  `textContent` trước/sau).
+- Edge: find bar (ô nhập, đếm `i/n`, prev/next, Match case, đóng), `Ctrl+F`, `F3`/`Shift+F3`,
+  mục **Find on page** trong menu `…`, state `find` **per-window** qua container ADR-57 Phase 7g.
+
+**Verify** `tests/tests-verify-adr63-findpage.mjs`: **25/25 PASS, 0 pageerror** — gồm F2/F3/F4
+chứng minh đóng find trả DOM về nguyên trạng, không sót thẻ `<mark>`.
+Không hồi quy: `verify-inprivate` **16/16**.
+
+**GIỚI HẠN ĐÃ BIẾT (blocker, ghi nhận thay vì đào tiếp).** **Phím `Escape` chưa đóng được find bar
+của Edge.** Đã điều tra một lượt: Esc bị `window.escOwned` của ADR-31 nuốt ở scope cửa sổ (đúng
+pitfall #34); thử hai cách chữa (handler capture trên ô nhập; xử lý Esc trước guard `HTMLInputElement`
+trong `el.onkeydown`) đều **chưa** hiệu quả — đo được thanh find vẫn mở. Theo chính sách điều tra,
+dừng lại tại đây thay vì đào sâu: **năng lực vẫn dùng được đầy đủ** vì nút **X** và **Ctrl+F**
+đóng bình thường. Suite **không assert** hành vi chưa làm được (không xanh giả). Cần một ADR nhỏ
+riêng cho "Esc ownership cho find bar cấp app" nếu muốn hoàn thiện.
+
+**Rollback.** Revert 1 commit; 3 hàm service + find bar Edge biến mất, Notepad không ảnh hưởng.

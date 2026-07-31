@@ -26,20 +26,50 @@ export function initialState() {
     // FILESYSTEM CÂY THẬT (P3): entry = {name, type:'file'|'folder', content?, children?, mtime}
     // Path chuẩn: 'Desktop', 'Documents/Sub'… Desktop là folder THẬT (icon desktop đọc từ đây).
     fs: {
-      'Desktop': { type: 'folder', children: [] },
+      // Desktop mặc định của Windows: chỉ shortcut hệ thống + shortcut người dùng hợp lý.
+      // 'shortcut:true' + 'target' → openEntry resolve tới đích thật (không nhân bản dữ liệu).
+      // Desktop = NGUỒN DUY NHẤT cho cả icon desktop lẫn Explorer\Desktop.
+      // This PC + Recycle Bin là shortcut hệ thống (system:true → không xoá/đổi tên được),
+      // nằm THẬT trong fs nên hai bên không thể lệch nhau.
+      'Desktop': { type: 'folder', children: [
+        { name: 'This PC', type: 'file', shortcut: true, system: true, target: 'This PC', content: '' },
+        { name: 'Recycle Bin', type: 'file', shortcut: true, system: true, target: 'Trash', content: '' },
+        { name: 'Microsoft Edge', type: 'file', shortcut: true, target: 'app:edge', content: '' },
+        { name: 'Documents', type: 'file', shortcut: true, target: 'Documents', content: '' },
+      ] },
       'Documents': { type: 'folder', children: [
+        { name: 'Custom Office Templates', type: 'folder', children: [] },
         { name: 'notes.txt', type: 'file', content: 'Ghi chú:\n- Bật ổ điện trước khi bật PC.\n- Router tắt thì cả phòng mất mạng.\n- Rút dây Ethernet: chỉ PC mất mạng, điện thoại vẫn có Wi-Fi.' },
+        { name: 'Room Setup Guide.pdf', type: 'file', size: 486000, content:
+          'Interactive Room — Setup Guide\n\n1. Power\n   The wall socket feeds the power strip. Everything in the room hangs off it:\n   PC, monitor and desk lamp all lose power when the strip is switched off.\n\n2. Network\n   Router -> Ethernet cable -> PC. Unplug the cable and only the PC drops offline;\n   the phone stays connected over Wi-Fi.\n\n3. Waking the machine\n   Press the power button on the tower, then click the monitor to zoom in.\n\n4. Troubleshooting\n   No picture ......... check the monitor power LED\n   No internet ........ check the router and the Ethernet cable\n   Nothing responds ... check the power strip switch first\n' },
         { name: 'project.txt', type: 'file', content: 'PROJECT: Interactive 3D Room\n\nMục tiêu: căn phòng là một hệ thống có trạng thái,\nkhông phải một cảnh 3D tĩnh.\n\nTODO:\n[x] Power dependency\n[x] Network dependency\n[ ] Thêm máy in (ngoài scope MVP)' },
       ] },
       'Downloads': { type: 'folder', children: [] },
       'Music': { type: 'folder', children: [] },
-      'Videos': { type: 'folder', children: [] },
-      'Pictures': { type: 'folder', children: [
-        { name: 'window-view.png', type: 'file', content: '(ảnh chụp khung cảnh ngoài cửa sổ)' },
+      'Videos': { type: 'folder', children: [
+        { name: 'Captures', type: 'folder', children: [] },
       ] },
-      'OneDrive': { type: 'folder', children: [] },  // ADR-6: OneDrive = folder thật trong profile
+      'Pictures': { type: 'folder', children: [
+        { name: 'Camera Roll', type: 'folder', children: [] },
+        { name: 'Saved Pictures', type: 'folder', children: [] },
+        { name: 'Screenshots', type: 'folder', children: [] },
+        { name: 'window-view.png', type: 'file', size: 2646000, content: '(ảnh chụp khung cảnh ngoài cửa sổ)' },
+        { name: 'sunset-beach.jpg', type: 'file', size: 1842000, content: '(hoàng hôn trên biển)' },
+        { name: 'mountain-lake.jpg', type: 'file', size: 3145000, content: '(hồ trên núi mùa thu)' },
+        { name: 'city-night.png', type: 'file', size: 4508000, content: '(thành phố về đêm)' },
+        { name: 'forest-path.jpg', type: 'file', size: 2271000, content: '(lối mòn trong rừng thông)' },
+        { name: 'desert-dunes.png', type: 'file', size: 3670000, content: '(đồi cát sa mạc lúc bình minh)' },
+      ] },
+      'OneDrive': { type: 'folder', children: [
+        { name: 'Documents', type: 'folder', children: [] },
+        { name: 'Pictures', type: 'folder', children: [] },
+      ] },
       'Trash': { type: 'folder', children: [] },
-      'D:': { type: 'folder', children: [] },   // ADR-2: ổ D thật, ghi được, persist
+      'D:': { type: 'folder', children: [
+        { name: 'Backups', type: 'folder', children: [] },
+        { name: 'Media', type: 'folder', children: [] },
+        { name: 'Projects', type: 'folder', children: [] },
+      ] },
     },
   };
 }
@@ -58,13 +88,20 @@ export function fsCanon(path) {
   if (m) p = m[1] || 'C:/Users/user';
   if (/^this ?pc$/i.test(p)) return 'This PC';
   if (/^home$/i.test(p)) return 'Home';
+  if (/^gallery$/i.test(p)) return 'Gallery';
   if (/^recycle ?bin$/i.test(p)) return 'Trash';         // ADR-7: alias hiển thị Windows
   if (/^network$/i.test(p)) return 'Network';            // ADR-7: Network (virtual, rỗng)
   if (/^[Cc]:$/.test(p)) return 'C:';
   if (/^[Cc]:\/[Uu]sers$/.test(p)) return 'C:/Users';
   if (/^[Cc]:\/[Uu]sers\/user$/.test(p)) return 'C:/Users/user';
   if (/^[Cc]:\/[Pp]rogram Files$/.test(p)) return 'C:/Program Files';
+  if (/^[Cc]:\/[Pp]rogram Files \(x86\)$/.test(p)) return 'C:/Program Files (x86)';
   if (/^[Cc]:\/[Ww]indows$/.test(p)) return 'C:/Windows';
+  if (/^[Cc]:\/[Pp]rogram[Dd]ata$/.test(p)) return 'C:/ProgramData';
+  if (/^[Cc]:\/[Uu]sers\/[Pp]ublic$/.test(p)) return 'C:/Users/Public';
+  if (/^[Cc]:\/[Rr]ecovery$/.test(p)) return 'C:/Recovery';
+  if (/^[Cc]:\/[Ss]ystem [Vv]olume [Ii]nformation$/.test(p)) return 'C:/System Volume Information';
+  if (/^[Cc]:\/\$[Rr]ecycle\.[Bb]in$/.test(p)) return 'C:/$Recycle.Bin';
   if (/^[Dd]:$/.test(p)) return 'D:';
   if (/^[Dd]:\//.test(p)) return 'D:' + p.slice(2);   // 'D:/x' → 'D:/x' (root thật 'D:')
   return p;
@@ -75,22 +112,80 @@ const VIRT_C = {
   'C:/Program Files': { type: 'folder', virtual: true, children: [
     { name: 'Common Files', type: 'folder', virtual: true, children: [] },
     { name: 'Microsoft Edge', type: 'folder', virtual: true, children: [SYS_FILE('msedge.exe')] },
+    { name: 'Microsoft Office', type: 'folder', virtual: true, children: [] },
+    { name: 'Windows Defender', type: 'folder', virtual: true, children: [SYS_FILE('MpCmdRun.exe')] },
     { name: 'Windows NT', type: 'folder', virtual: true, children: [] },
+    { name: 'WindowsApps', type: 'folder', virtual: true, children: [] },
+  ] },
+  'C:/Program Files (x86)': { type: 'folder', virtual: true, children: [
+    { name: 'Common Files', type: 'folder', virtual: true, children: [] },
+    { name: 'Internet Explorer', type: 'folder', virtual: true, children: [SYS_FILE('iexplore.exe')] },
+    { name: 'Microsoft', type: 'folder', virtual: true, children: [] },
   ] },
   'C:/Windows': { type: 'folder', virtual: true, children: [
-    { name: 'System32', type: 'folder', virtual: true, children: [SYS_FILE('cmd.exe'), SYS_FILE('notepad.exe')] },
+    { name: 'Boot', type: 'folder', virtual: true, children: [] },
     { name: 'Fonts', type: 'folder', virtual: true, children: [] },
-    SYS_FILE('explorer.exe'),
+    { name: 'INF', type: 'folder', virtual: true, children: [] },
+    { name: 'Logs', type: 'folder', virtual: true, children: [
+      { name: 'CBS', type: 'folder', virtual: true, children: [] },
+      { name: 'DISM', type: 'folder', virtual: true, children: [] },
+    ] },
+    { name: 'System32', type: 'folder', virtual: true, children: [
+      { name: 'drivers', type: 'folder', virtual: true, children: [] },
+      SYS_FILE('cmd.exe'), SYS_FILE('notepad.exe'), SYS_FILE('taskmgr.exe'),
+      SYS_FILE('mspaint.exe'), SYS_FILE('calc.exe'), SYS_FILE('kernel32.dll'),
+    ] },
+    { name: 'SysWOW64', type: 'folder', virtual: true, children: [SYS_FILE('cmd.exe')] },
+    { name: 'Temp', type: 'folder', virtual: true, children: [] },
+    { name: 'Web', type: 'folder', virtual: true, children: [
+      { name: 'Wallpaper', type: 'folder', virtual: true, children: [] },
+    ] },
+    SYS_FILE('explorer.exe'), SYS_FILE('regedit.exe'), SYS_FILE('win.ini'),
+  ] },
+  'C:/Recovery': { type: 'folder', virtual: true, children: [
+    { name: 'WindowsRE', type: 'folder', virtual: true, children: [SYS_FILE('Winre.wim'), SYS_FILE('ReAgent.xml')] },
+  ] },
+  'C:/System Volume Information': { type: 'folder', virtual: true, children: [
+    SYS_FILE('tracking.log'), SYS_FILE('WPSettings.dat'),
+  ] },
+  'C:/$Recycle.Bin': { type: 'folder', virtual: true, children: [
+    { name: 'S-1-5-21-1004336348-1177238915-682003330-1001', type: 'folder', virtual: true, children: [] },
+  ] },
+  'C:/ProgramData': { type: 'folder', virtual: true, children: [
+    { name: 'Microsoft', type: 'folder', virtual: true, children: [] },
+    { name: 'Packages', type: 'folder', virtual: true, children: [] },
+  ] },
+  'C:/Users/Public': { type: 'folder', virtual: true, children: [
+    { name: 'Documents', type: 'folder', virtual: true, children: [] },
+    { name: 'Downloads', type: 'folder', virtual: true, children: [] },
+    { name: 'Music', type: 'folder', virtual: true, children: [] },
+    { name: 'Pictures', type: 'folder', virtual: true, children: [] },
+    { name: 'Videos', type: 'folder', virtual: true, children: [] },
+  ] },
+  'C:/Users/user/AppData': { type: 'folder', virtual: true, children: [
+    { name: 'Local', type: 'folder', virtual: true, children: [
+      { name: 'Microsoft', type: 'folder', virtual: true, children: [] },
+      { name: 'Temp', type: 'folder', virtual: true, children: [] },
+    ] },
+    { name: 'LocalLow', type: 'folder', virtual: true, children: [] },
+    { name: 'Roaming', type: 'folder', virtual: true, children: [
+      { name: 'Microsoft', type: 'folder', virtual: true, children: [] },
+    ] },
   ] },
 };
+// prefix của mọi nhánh C: ảo — dùng cho fsIsVirtual + fsResolve (một danh sách duy nhất)
+const VIRT_C_PREFIXES = Object.keys(VIRT_C);
 export function fsIsVirtual(path) {
   const p = fsCanon(path);
-  return p === 'This PC' || p === 'Home' || p === 'Network' || p === 'C:' || p === 'C:/Users' || p === 'C:/Users/user' ||
-    p === 'C:/Program Files' || p === 'C:/Windows' || (p && p.startsWith('C:/Program Files/')) || (p && p.startsWith('C:/Windows/'));
+  if (!p) return false;
+  if (p === 'This PC' || p === 'Home' || p === 'Gallery' || p === 'Network') return true;
+  if (p === 'C:' || p === 'C:/Users' || p === 'C:/Users/user') return true;
+  if (VIRT_C[p]) return true;
+  return VIRT_C_PREFIXES.some(k => p.startsWith(k + '/'));
 }
 export function fsWritable(path) {
   const p = fsCanon(path);
-  if (!p || p === 'This PC' || p === 'Home' || p === 'Network' || p.startsWith('C:')) return false;
+  if (!p || p === 'This PC' || p === 'Home' || p === 'Gallery' || p === 'Network' || p.startsWith('C:')) return false;
   return true;
 }
 export function fsResolve(fs, path) {
@@ -99,21 +194,34 @@ export function fsResolve(fs, path) {
   // ---- path ảo ----
   if (p === 'This PC') return { type: 'folder', virtual: true, children: [] };  // render riêng
   if (p === 'Home') return { type: 'folder', virtual: true, children: [] };     // render riêng (Quick access + Recent)
+  if (p === 'Gallery') return { type: 'folder', virtual: true, children: [] };  // render riêng (mọi ảnh)
   if (p === 'Network') return { type: 'folder', virtual: true, children: [] };  // ADR-7: Network rỗng (discovery off)
   if (p === 'C:') return { type: 'folder', virtual: true, children: [
+    { name: 'PerfLogs', type: 'folder', virtual: true },
     { name: 'Program Files', type: 'folder', virtual: true },
+    { name: 'Program Files (x86)', type: 'folder', virtual: true },
+    { name: 'ProgramData', type: 'folder', virtual: true },
+    { name: 'Recovery', type: 'folder', virtual: true },
+    { name: 'System Volume Information', type: 'folder', virtual: true },
     { name: 'Users', type: 'folder', virtual: true },
     { name: 'Windows', type: 'folder', virtual: true },
+    { name: '$Recycle.Bin', type: 'folder', virtual: true },
   ] };
+  if (p === 'C:/PerfLogs') return { type: 'folder', virtual: true, children: [] };
   if (p === 'C:/Users') return { type: 'folder', virtual: true, children: [
+    { name: 'Public', type: 'folder', virtual: true },
     { name: 'user', type: 'folder', virtual: true },
-    { name: 'Public', type: 'folder', virtual: true, children: [] },
   ] };
   if (p === 'C:/Users/user') return { type: 'folder', virtual: true,
-    children: USER_ROOTS.map(r => ({ name: r, type: 'folder', virtual: true, real: r })) };
+    children: [
+      { name: 'AppData', type: 'folder', virtual: true },
+      ...USER_ROOTS.map(r => ({ name: r, type: 'folder', virtual: true, real: r })),
+    ] };
   if (VIRT_C[p]) return VIRT_C[p];
-  if (p.startsWith('C:/Program Files/') || p.startsWith('C:/Windows/')) {
-    const rootKey = p.startsWith('C:/Program Files/') ? 'C:/Program Files' : 'C:/Windows';
+  if (p === 'C:/PerfLogs') return { type: 'folder', virtual: true, children: [] };
+  const vroot = VIRT_C_PREFIXES.find(k => p.startsWith(k + '/'));
+  if (vroot) {
+    const rootKey = vroot;
     const rest = p.slice(rootKey.length + 1).split('/');
     let node = VIRT_C[rootKey];
     for (const seg of rest) {
@@ -156,6 +264,7 @@ export function fsDisplayPath(path) {
   if (!p) return '';
   if (p === 'This PC') return 'This PC';
   if (p === 'Home') return 'Home';
+  if (p === 'Gallery') return 'Gallery';
   if (p === 'Network') return 'Network';
   if (p === 'Trash') return 'Recycle Bin';
   if (p === 'C:') return 'C:\\';
@@ -166,17 +275,29 @@ export function fsDisplayPath(path) {
 }
 // ADR-2: dung lượng ổ đĩa SUY TỪ DỮ LIỆU THẬT (không phải hằng số bịa):
 // used = baseline OS cố định + bytes JSON của cây fs × hệ số vật lý hóa.
-// SSD 1TB chia: C: 300GB · D: 631GB (phần còn lại = EFI/recovery/overprovision).
+// SSD 4TB chia: C: 800GB · D: 2.8TB (phần còn lại = EFI/recovery/overprovision).
+export const DISK_C_GB = 800;
+export const DISK_D_GB = 2867;                               // 2.8 TB tính theo GiB
+// Định dạng dung lượng KIỂU WINDOWS: dưới 1024 GB hiện GB, từ 1 TB trở lên hiện TB.
+// Dùng chung cho Explorer, This PC, Properties, Settings, Task Manager — không nơi nào tự tính.
+export function fmtBytes(b) {
+  const KB = 1024, MB = KB * 1024, GB = MB * 1024, TB = GB * 1024;
+  if (b >= TB) return (b / TB).toFixed(2).replace(/\.?0+$/, '') + ' TB';
+  if (b >= GB) return (b / GB).toFixed(b / GB >= 100 ? 0 : 1).replace(/\.0$/, '') + ' GB';
+  if (b >= MB) return (b / MB).toFixed(1).replace(/\.0$/, '') + ' MB';
+  if (b >= KB) return (b / KB).toFixed(0) + ' KB';
+  return b + ' bytes';
+}
 export function driveInfo(fs, letter) {
   const MB = 1048576, GB = 1024 * MB;
   if (letter === 'C') {
     const userBytes = JSON.stringify({ D: fs.Desktop, o: fs.Documents, w: fs.Downloads, p: fs.Pictures }).length;
-    const total = 300 * GB;
+    const total = DISK_C_GB * GB;
     const used = 38.6 * GB + userBytes * 4096;               // OS baseline + user data (cluster hóa)
     return { total, used, free: total - used, label: 'Local Disk' };
   }
   const dBytes = JSON.stringify(fs['D:'] || {}).length;
-  const total = 631 * GB;
+  const total = DISK_D_GB * GB;
   const used = 1.2 * GB + dBytes * 4096;
   return { total, used, free: total - used, label: 'Data' };
 }
@@ -195,6 +316,15 @@ export function fsMigrate(fs) {
   if (!out.OneDrive) { out.OneDrive = { type: 'folder', children: [] }; changed = true; }  // ADR-6 migration
   if (!out.Music) { out.Music = { type: 'folder', children: [] }; changed = true; }    // ADR-7 migration
   if (!out.Videos) { out.Videos = { type: 'folder', children: [] }; changed = true; }  // ADR-7 migration
+  // This PC / Recycle Bin sống TRONG Desktop folder. State cũ chỉ có hai shortcut người dùng
+  // ⇒ desktop hiện 4 icon còn Explorer\Desktop chỉ 2. Bơm lại đúng thứ tự Windows.
+  const dch = out.Desktop.children;
+  for (const [i, sys] of [['This PC', 'This PC'], ['Recycle Bin', 'Trash']].entries()) {
+    if (!dch.some(f => f.name === sys[0])) {
+      dch.splice(i, 0, { name: sys[0], type: 'file', shortcut: true, system: true, target: sys[1], content: '' });
+      changed = true;
+    }
+  }
   return { fs: out, changed };
 }
 
@@ -227,6 +357,19 @@ export function derive(s) {
 let state = initialState();
 const subs = new Set();
 let prev = derive(state);
+
+// AUDIT-FIX (fault injection): subs.forEach(f => f()) KHÔNG có guard — một
+// subscriber ném lỗi sẽ (a) hủy toàn bộ subscriber SAU nó và (b) làm chính
+// store.set() ném ra ngoài, nên MỌI thay đổi state của cả hệ thống chết theo.
+// Đo được: renderShell ném (do state persist hỏng) → 3D room syncVisuals/phone/
+// network subscriber KHÔNG chạy nữa, mọi store.set về sau đều throw.
+// Cách ly lỗi: mỗi subscriber chạy trong try/catch riêng — đúng nguyên tắc một
+// subsystem hỏng không kéo sập subsystem khác.
+function notifySubs() {
+  for (const f of [...subs]) {
+    try { f(); } catch (e) { console.error('[store] subscriber failed (isolated):', e); }
+  }
+}
 
 function notify(s, icon, title, body) {
   s.notifications.unshift({ icon, title, body, t: Date.now() });
@@ -300,22 +443,55 @@ function schedulePersist() {
 // workspace, thư mục Explorer đang mở, settings… Reload trang giữ nguyên.
 let uiState = {};
 let uiSaveTimer = null;
-export function uiGet(key, def) { return uiState[key] !== undefined ? uiState[key] : def; }
+// AUDIT-FIX (fault injection): uiGet CHỈ rơi về default khi key === undefined, nên
+// một giá trị null đã lưu (crash giữa lúc ghi, profile hỏng, downgrade) sẽ đi thẳng
+// vào call-site và làm nổ `x.foo`/`x.map`/`x[id]`. Đo được: deskIconPos/settingsToggles
+// = null → renderShell + open() ném → desktop KHÔNG mở lại được ở MỌI lần reload
+// (brick vĩnh viễn). null không bao giờ là giá trị hợp lệ của ui state ⇒ coi như
+// "chưa có" và dùng default. Không đổi ngữ nghĩa của bất kỳ giá trị hợp lệ nào.
+export function uiGet(key, def) {
+  const v = uiState[key];
+  return (v === undefined || v === null) ? def : v;
+}
+// AUDIT-FIX (chaos): MẤT TOÀN BỘ CÀI ĐẶT NGƯỜI DÙNG do ghi đè trước khi nạp xong.
+// loadPersisted() là async và được gọi ở CUỐI app.js, trong khi hydrate cấp module
+// (vd. audioHydrateState) chạy NGAY lúc import và gọi uiSet('audioState', …).
+// Timer 400ms của uiSet nổ trước khi IndexedDB trả dữ liệu ⇒ ghi đè blob đầy đủ
+// bằng uiState CHỈ CÓ 1 KEY. Đo được: 9 key persist bị xoá sạch; user unpin
+// Calculator + đổi icon size → sau 2 lần reload bình thường, cài đặt tự quay lại
+// mặc định. Sửa: (1) hoãn mọi lần flush cho tới khi load xong; (2) load MERGE
+// (giá trị đã ghi trước khi load thắng — chúng mới hơn), không thay nguyên object.
+let uiLoaded = false;
+let uiDirtyBeforeLoad = false;
+const uiPreLoadWrites = new Set();      // key được ghi TRƯỚC khi load xong
+function uiFlush() {
+  if (!uiLoaded) { uiDirtyBeforeLoad = true; return; }   // chưa nạp xong → chưa ghi
+  idbSet('ui', JSON.parse(JSON.stringify(uiState)));
+}
 export function uiSet(key, val) {
   uiState[key] = val;
+  if (!uiLoaded) uiPreLoadWrites.add(key);
   clearTimeout(uiSaveTimer);
-  uiSaveTimer = setTimeout(() => idbSet('ui', JSON.parse(JSON.stringify(uiState))), 400);
+  uiSaveTimer = setTimeout(uiFlush, 400);
 }
 
 // nạp lại fs + ui đã lưu (gọi sớm từ app; merge async)
 export async function loadPersisted() {
   const [fs, u] = await Promise.all([idbGet('fs'), idbGet('ui')]);
-  if (u && typeof u === 'object') uiState = u;
+  if (u && typeof u === 'object') {
+    // MERGE: dữ liệu đã lưu làm nền, giá trị ghi trong lúc đang nạp được giữ lại
+    const pending = {};
+    for (const k of uiPreLoadWrites) pending[k] = uiState[k];
+    uiState = { ...u, ...pending };
+  }
+  uiPreLoadWrites.clear();
+  uiLoaded = true;
   if (fs && fs.Documents) {
     state.fs = fsMigrate(fs).fs;    // tự nâng cấp format phẳng cũ → cây
     derivedCache = null;
   }
-  subs.forEach(f => f());
+  if (uiDirtyBeforeLoad) { uiDirtyBeforeLoad = false; uiFlush(); }   // ghi lại phần đã hoãn
+  notifySubs();
 }
 
 export const store = {
@@ -326,13 +502,13 @@ export const store = {
     applyRules(state);
     derivedCache = null;
     schedulePersist();          // fs tự lưu IndexedDB (debounce 400ms)
-    subs.forEach(f => f());
+    notifySubs();
   },
   subscribe(f) { subs.add(f); return () => subs.delete(f); },
   reset() {
     state = initialState();
     prev = derive(state);
     derivedCache = null;
-    subs.forEach(f => f());
+    notifySubs();
   },
 };

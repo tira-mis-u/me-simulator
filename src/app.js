@@ -1777,13 +1777,16 @@ function handleClick(id, res) {
 }
 
 addEventListener('keydown', e => {
-  if (e.key === 'Escape') {
-    if (desktop.isOpen()) desktop.close();
-    else if (phoneUI.isOpen()) phoneUI.close();
-    else if (paintOpenFlag) closePaint();
-    else if (bookOpen) { bookOpen = false; updateBookVisual(); audio.pageFlip(); }
-    else if (pose !== 'free') standUp();
-  }
+  if (e.key !== 'Escape') return;
+  // ADR-31 bug 12: khi màn hình PC đang mở, Esc THUỘC VỀ Windows (đóng popup /
+  // cửa sổ đang focus xử lý). Input service đã stopPropagation cho các trường
+  // hợp đó; nếu nó KHÔNG nuốt (desktop trống) thì mới là "rời màn hình".
+  if (e.defaultPrevented) return;
+  if (desktop.isOpen()) { if (desktop.escapeOwned()) return; desktop.close(); }
+  else if (phoneUI.isOpen()) phoneUI.close();
+  else if (paintOpenFlag) closePaint();
+  else if (bookOpen) { bookOpen = false; updateBookVisual(); audio.pageFlip(); }
+  else if (pose !== 'free') standUp();
 });
 
 // ============================================================
@@ -2120,6 +2123,7 @@ renderer.compile(scene, camera);
   }
   addEventListener('keydown', e => {
     if (e.code !== 'F10') return;
+    if (desktop.isOpen() || phoneUI.isOpen() || paintOpenFlag) return;   // ADR-31 bug 13
     e.preventDefault();
     fastPath = !fastPath;
     scene.traverse(o => {
@@ -2135,6 +2139,8 @@ renderer.compile(scene, camera);
 
 // ---- Phase 1: debug instrumentation (F3 overlay · F4 isolation · F5 helpers) ----
 initDebug({
+  // ADR-31 bug 13: debug F-keys chỉ sống khi KHÔNG ở trong Windows
+  isUIOpen: () => desktop.isOpen() || phoneUI.isOpen() || paintOpenFlag,
   renderer, scene, sun, lampSpot,
   setContactVisible: v => (window.__contactBlobs || []).forEach(b => { b.visible = v; }),
   audioMute: () => { audio.setFan(false); audio.setHum(false); audio.setWind(false); audio.setAC(false); },
@@ -2154,6 +2160,8 @@ window.__ZERO_LIGHTS = [ledLight, ledLight2, screenLight, lampSpot];
 window.__CAM = camera; window.__SETYAW = y => { cam.yaw = y; };
 window.__DBG_POS = player.pos; window.__DBG_YAW = () => cam.yaw;
 window.__KEYS_REF = keys;   // audit hook (read-only)
+// ADR-31 bug 15: cửa để shell nhả phím 3D khi vào Windows (focus đổi chủ)
+window.__RELEASE_GAME_KEYS = () => ctrl.clearKeys();
 // hook đo kim đồng hồ (verify runtime: rotation phải TRÔI liên tục giữa 2 lần đọc)
 window.__CLOCKROT = () => ({
   sec: clockSecHand.rotation.z, min: clockMinHand.rotation.z, hr: clockHourHand.rotation.z,

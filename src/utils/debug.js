@@ -69,6 +69,10 @@ export function initDebug(c) {
   });
 
   addEventListener('keydown', e => {
+    // ADR-31 bug 13: F3/F4/F5 là phím DEBUG của game 3D. Khi người dùng đang ở
+    // trong Windows (màn hình PC mở), Windows sở hữu bàn phím — F3=Search,
+    // F5=Refresh. Không được bật overlay debug đè lên desktop.
+    if (ctx?.isUIOpen && ctx.isUIOpen()) return;
     if (e.code === 'F3') { e.preventDefault(); visible = !visible; show(visible); }
     if (e.code === 'F4') { e.preventDefault(); isoEl.style.display = isoEl.style.display === 'none' ? 'block' : 'none'; }
     if (e.code === 'F5' && e.shiftKey === false) { e.preventDefault(); toggleHelpers(); }
