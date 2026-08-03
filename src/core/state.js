@@ -277,10 +277,141 @@ export function fsCopyInto(srcNode, destDirNode) {
   return true;
 }
 
+// fsList: liệt kê children của path
+export function fsList(fsObj, path) {
+  const n = fsResolve(fsObj, path);
+  return n ? (n.children || []) : [];
+}
+
+// fsParent: path cha (chuỗi Up đúng Windows)
+export function fsParent(path) {
+  const p = fsCanon(path);
+  if (!p || p === 'This PC' || p === 'Home' || p === 'Network') return null;
+  if (USER_ROOTS.includes(p)) return 'This PC';
+  if (p === 'C:/Users/user') return 'C:/Users';
+  if (p === 'C:/Users') return 'C:';
+  if (p === 'C:' || p === 'D:' || p === 'Trash') return 'This PC';
+  const parts = p.split('/').filter(Boolean);
+  return parts.length > 1 ? parts.slice(0, -1).join('/') : null;
+}
+
+// ═══ ADR-7: DISPLAY PATH — CỬA DUY NHẤT path hiển thị kiểu Windows ═══
+export function fsDisplayPath(path) {
+  const p = fsCanon(path);
+  if (!p) return '';
+  if (p === 'This PC') return 'This PC';
+  if (p === 'Home') return 'Home';
+  if (p === 'Gallery') return 'Gallery';
+  if (p === 'Network') return 'Network';
+  if (p === 'Trash') return 'Recycle Bin';
+  if (p === 'C:') return 'C:\\';
+  if (p === 'D:') return 'D:\\';
+  if (p.startsWith('C:/') || p.startsWith('D:/')) return p.replace(/\//g, '\\');
+  // root user (Desktop/Documents/…/OneDrive) → profile path thật
+  return 'C:\\Users\\user\\' + p.replace(/\//g, '\\');
+}
+
+// fsIsVirtual: path ảo (C:, This PC, Home, Gallery, Network)
+const VIRT_C_PREFIXES = Object.keys(VIRT_C);
+export function fsIsVirtual(path) {
+  const p = fsCanon(path);
+  if (!p) return false;
+  if (p === 'This PC' || p === 'Home' || p === 'Gallery' || p === 'Network') return true;
+  if (p === 'C:' || p === 'C:/Users' || p === 'C:/Users/user') return true;
+  if (VIRT_C[p]) return true;
+  return VIRT_C_PREFIXES.some(k => p.startsWith(k + '/'));
+}
+
+// fsWritable: path cho phép ghi (không phải virtual)
+export function fsWritable(path) {
+  const p = fsCanon(path);
+  if (!p || p === 'This PC' || p === 'Home' || p === 'Gallery' || p === 'Network' || p.startsWith('C:')) return false;
+  return true;
+}
+
+// ---------- DISK INFO & FORMATTING (ADR-2) ----------
+export const DISK_C_GB = 800;
+export const DISK_D_GB = 2867;
+
+export function fmtBytes(b) {
+  const KB = 1024, MB = KB * 1024, GB = MB * 1024, TB = GB * 1024;
+  if (b >= TB) return (b / TB).toFixed(2).replace(/\.?0+$/, '') + ' TB';
+  if (b >= GB) return (b / GB).toFixed(b / GB >= 100 ? 0 : 1).replace(/\.0$/, '') + ' GB';
+  if (b >= MB) return (b / MB).toFixed(1).replace(/\.0$/, '') + ' MB';
+  if (b >= KB) return (b / KB).toFixed(0) + ' KB';
+  return b + ' bytes';
+}
+
+export function driveInfo(fs, letter) {
+  const MB = 1048576, GB = 1024 * MB;
+  if (letter === 'C') {
+    const userBytes = JSON.stringify({ D: fs.Desktop, o: fs.Documents, w: fs.Downloads, p: fs.Pictures }).length;
+    const total = DISK_C_GB * GB;
+    const used = 38.6 * GB + userBytes * 4096;
+    return { total, used, free: total - used, label: 'Local Disk' };
+  }
+  const dBytes = JSON.stringify(fs['D:'] || {}).length;
+  const total = DISK_D_GB * GB;
+  const used = 1.2 * GB + dBytes * 4096;
+  return { total, used, free: total - used, label: 'Data' };
+}
+
+// fsMigrate: migrate format phẳng cũ → cây
+export function fsMigrate(fs) {
+  const out = {};
+  let changed = false;
+  for (const k of Object.keys(fs)) {
+    if (Array.isArray(fs[k])) {
+      out[k] = { type: 'folder', children: fs[k].map(f => ({ type: 'file', ...f })) };
+      changed = true;
+    } else out[k] = fs[k];
+  }
+  if (!out.Desktop) { out.Desktop = { type: 'folder', children: [] }; changed = true; }
+  if (!out['D:']) { out['D:'] = { type: 'folder', children: [] }; changed = true; }
+  if (!out.OneDrive) { out.OneDrive = { type: 'folder', children: [] }; changed = true; }
+  if (!out.Music) { out.Music = { type: 'folder', children: [] }; changed = true; }
+  if (!out.Videos) { out.Videos = { type: 'folder', children: [] }; changed = true; }
+  const dch = out.Desktop.children;
+  for (const [i, sys] of [['This PC', 'This PC'], ['Recycle Bin', 'Trash']].entries()) {
+    if (!dch.some(f => f.name === sys[0])) {
+      dch.splice(i, 0, { name: sys[0], type: 'file', shortcut: true, system: true, target: sys[1], content: '' });
+      changed = true;
+    }
+  }
+  return { fs: out, changed };
+}
+
+// ---------- UI STATE PERSISTENCE (key-value, riêng biệt với main state) ----------
+let _uiState = {};
+let _uiSaveTimer = null;
+let _uiLoaded = false;
+let _uiDirtyBeforeLoad = false;
+const _uiPreLoadWrites = new Set();
+
+export function uiGet(key, def) {
+  const v = _uiState[key];
+  return (v === undefined || v === null) ? def : v;
+}
+
+export function uiSet(key, val) {
+  _uiState[key] = val;
+  if (!_uiLoaded) _uiPreLoadWrites.add(key);
+  clearTimeout(_uiSaveTimer);
+  _uiSaveTimer = setTimeout(_uiFlush, 400);
+}
+
+function _uiFlush() {
+  if (!_uiLoaded) { _uiDirtyBeforeLoad = true; return; }
+  try {
+    localStorage.setItem(UI_SAVE_KEY, JSON.stringify(_uiState));
+  } catch (e) { /* quota exceeded — bỏ qua */ }
+}
+
 // ---------- REACTIVE STORE ----------
 let _listeners = new Set();
 let _state = initialState();
 let _derivedCache = null;
+let _persistTimer = null;
 
 export const store = {
   get: () => _state,
@@ -295,12 +426,17 @@ export const store = {
       };
       const pcActive = powered.pc && s.pc.power !== 'OFF';
       const pcOn     = powered.pc && s.pc.power === 'ON';
-      // Screen state: DARK (no power) | NOSIGNAL (power but PC off) | BOOTING | SLEEPING | ON
-      const screen = !powered.monitor ? 'DARK'
-        : s.pc.power === 'OFF'      ? 'NOSIGNAL'
-        : s.pc.power;
+      const monitorLive = powered.monitor;
+      // Screen state: DARK | NOSIGNAL | BOOTING | SHUTDOWN | DESKTOP (không trả raw 'ON'/'SHUTTING_DOWN')
+      const screen = !monitorLive        ? 'DARK'
+        : s.pc.power === 'OFF'           ? 'NOSIGNAL'
+        : s.pc.power === 'BOOTING'       ? 'BOOTING'
+        : s.pc.power === 'SHUTTING_DOWN' ? 'SHUTDOWN'
+        : s.pc.sleeping                  ? 'DARK'
+        : 'DESKTOP';
       const lampLit   = powered.lamp && s.lamp.on;
-      const pcOnline  = pcOn && s.router.on && (s.ethernet.plugged || s.wifi.on);
+      const wifiLinked = !!(s.wifi && s.wifi.on && s.wifi.ssid);
+      const pcOnline  = pcOn && s.router.on && (s.ethernet.plugged || wifiLinked);
       const phoneOnline = s.phone.screenOn && s.router.on;
       _derivedCache = {
         powered,
@@ -310,7 +446,7 @@ export const store = {
         lampLit,
         pcOnline,
         phoneOnline,
-        monitorLive: powered.monitor && s.pc.power !== 'OFF',
+        monitorLive: monitorLive && s.pc.power !== 'OFF',
       };
     }
     return _derivedCache;
@@ -318,7 +454,13 @@ export const store = {
   set: fn => {
     fn(_state);
     _derivedCache = null;
-    _listeners.forEach(cb => cb(_state));
+    // Auto-persist trên mỗi mutation (debounce 400ms)
+    clearTimeout(_persistTimer);
+    _persistTimer = setTimeout(persistState, 400);
+    // Isolated subscriber notification — một subscriber lỗi không kéo sập cái khác
+    for (const cb of [..._listeners]) {
+      try { cb(_state); } catch (e) { console.error('[store] subscriber failed (isolated):', e); }
+    }
   },
   subscribe: fn => {
     _listeners.add(fn);
@@ -333,37 +475,59 @@ export const store = {
 
 // ---------- PERSISTENCE ----------
 const SAVE_KEY = 'me-sim-state-v1';
+const UI_SAVE_KEY = 'me-sim-ui-v1';
 
 export function loadPersisted() {
   try {
+    // --- Main state ---
     const raw = localStorage.getItem(SAVE_KEY);
-    if (!raw) return;
-    const saved = JSON.parse(raw);
-    // Merge saved into fresh state to avoid stale shape
-    const fresh = initialState();
-    const mergeable = ['strip','lamp','monitorSwitch','pc','router','ethernet','wifi',
-      'window','ac','fan','ledbar','ledbar2','wardrobe','toybox','phone','time'];
-    for (const k of mergeable) {
-      if (saved[k] !== undefined) {
-        if (typeof saved[k] === 'object' && saved[k] !== null && !Array.isArray(saved[k])) {
-          Object.assign(fresh[k], saved[k]);
-        } else {
-          fresh[k] = saved[k];
+    if (raw) {
+      const saved = JSON.parse(raw);
+      // Merge saved into fresh state to avoid stale shape
+      const fresh = initialState();
+      const mergeable = ['strip','lamp','monitorSwitch','pc','router','ethernet','wifi',
+        'window','ac','fan','ledbar','ledbar2','wardrobe','toybox','phone','time'];
+      for (const k of mergeable) {
+        if (saved[k] !== undefined) {
+          if (typeof saved[k] === 'object' && saved[k] !== null && !Array.isArray(saved[k])) {
+            Object.assign(fresh[k], saved[k]);
+          } else {
+            fresh[k] = saved[k];
+          }
         }
       }
-    }
-    // Restore fs if present (merge top-level keys only)
-    if (saved.fs && typeof saved.fs === 'object') {
-      for (const key of Object.keys(saved.fs)) {
-        if (!VIRT_C[key]) fresh.fs[key] = saved.fs[key];
+      // Restore fs if present (merge top-level keys only)
+      if (saved.fs && typeof saved.fs === 'object') {
+        for (const key of Object.keys(saved.fs)) {
+          if (!VIRT_C[key]) fresh.fs[key] = saved.fs[key];
+        }
       }
+      if (Array.isArray(saved.notifications)) fresh.notifications = saved.notifications;
+      _state = fresh;
+      _derivedCache = null;
     }
-    if (Array.isArray(saved.notifications)) fresh.notifications = saved.notifications;
-    _state = fresh;
-    _derivedCache = null;
   } catch (e) {
     console.warn('[state] loadPersisted failed:', e);
   }
+  // --- UI state ---
+  try {
+    const uiRaw = localStorage.getItem(UI_SAVE_KEY);
+    if (uiRaw) {
+      const uiSaved = JSON.parse(uiRaw);
+      if (uiSaved && typeof uiSaved === 'object') {
+        // Merge: dữ liệu đã ghi trước khi load (pending) thắng
+        const pending = {};
+        for (const k of _uiPreLoadWrites) pending[k] = _uiState[k];
+        _uiState = { ...uiSaved, ...pending };
+      }
+    }
+  } catch (e) {
+    console.warn('[state] loadPersisted ui failed:', e);
+  }
+  _uiPreLoadWrites.clear();
+  _uiLoaded = true;
+  if (_uiDirtyBeforeLoad) { _uiDirtyBeforeLoad = false; _uiFlush(); }
+  _listeners.forEach(cb => { try { cb(_state); } catch (e) { console.error('[store] subscriber failed (isolated):', e); } });
 }
 
 export function persistState() {
@@ -374,4 +538,6 @@ export function persistState() {
   } catch (e) {
     console.warn('[state] persistState failed:', e);
   }
+  // Persist UI state
+  _uiFlush();
 }

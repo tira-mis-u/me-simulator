@@ -1,4 +1,4 @@
-﻿# src/ui Module Structure
+# src/ui Module Structure
 
 See desktop.js (entry point, 14K lines) which orchestrates all modules below.
 

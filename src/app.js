@@ -722,7 +722,7 @@ function syncVisuals() {
   monLED.material.color.setHex(d.monitorLive ? (d.screen === 'DESKTOP' ? 0x39d353 : 0xe8b93a) : 0x222222);
   routerLEDpwr.material.color.setHex(s.router.on ? 0x39d353 : 0x1a1a1a);
   ethPortGlow.material.color.setHex(s.ethernet.plugged && s.router.on ? 0x1f6e35 : 0x111111);
-  rebuildEthernet(s.ethernet.plugged);
+  rebuildEthernet(s.ethernet.plugged, pc);
   winTargetZ = s.window.open ? 0.8 : 0;
   const night = s.time === 'night';
   win.sky.material.color.setHex(night ? 0x0b1330 : 0x9fd0f0);
