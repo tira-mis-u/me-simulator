@@ -1,4 +1,4 @@
-// ============================================================
+﻿// ============================================================
 // DEBUG INSTRUMENTATION — F3 overlay · F4 isolation panel · F5 shadow helpers
 // Every number here is measured from THE RUNNING APP, not guessed.
 // Do not remove until the movement bug is confirmed solved.
