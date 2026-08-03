@@ -1,4 +1,4 @@
-// ============================================================
+﻿// ============================================================
 // FLUENT ICON SYSTEM — inline SVG theo phong cách Windows 11
 // (Segoe Fluent style: mono stroke-rounded cho menu/toolbar,
 //  full-color 3D-ish cho app & file icons).

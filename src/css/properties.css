@@ -1,0 +1,27 @@
+﻿/* ===== PROPERTIES DIALOG (Win11) ===== */
+.props-dlg{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) scale(.97);width:380px;
+  background:#f7f9fb;border:1px solid rgba(0,0,0,.25);border-radius:8px;z-index:66;color:#1a1f26;
+  box-shadow:0 18px 60px rgba(0,0,0,.45);opacity:0;font-size:12.5px;
+  transition:opacity .13s cubic-bezier(0,0,0,1),transform .15s cubic-bezier(0,0,0,1)}
+.props-dlg.open{opacity:1;transform:translate(-50%,-50%) scale(1)}
+.props-title{height:34px;display:flex;align-items:center;gap:8px;padding-left:14px;font-size:12px;user-select:none}
+.props-title .cap{margin-left:auto;width:44px;height:34px}
+.props-tabs{display:flex;gap:2px;padding:0 12px;border-bottom:1px solid #e3e7ec}
+.props-tabs span{padding:7px 14px;font-size:12px;border-bottom:2px solid transparent}
+.props-tabs span.sel{border-bottom-color:#0067c0;color:#0067c0}
+.props-tabs span.dis{color:#9aa3ad}
+.props-body{padding:14px 18px;display:flex;flex-direction:column;gap:8px}
+.props-row{display:flex;gap:10px;align-items:center}
+.props-row>span{width:92px;color:#5f6b78;flex:0 0 auto}
+.props-row label{display:flex;gap:5px;align-items:center;color:#5f6b78;margin-right:10px}
+.props-head{gap:12px}
+.props-name{flex:1;border:1px solid #d0d6de;border-radius:4px;padding:5px 9px;font-size:12.5px;background:#fff}
+.props-sep{height:1px;background:#e9edf1;margin:4px 0}
+.props-foot{display:flex;gap:8px;justify-content:flex-end;padding:12px 16px;border-top:1px solid #e9edf1}
+.props-btn{min-width:78px;padding:6px 14px;border:1px solid #d0d6de;border-radius:5px;background:#fbfcfd;
+  font-size:12.5px;cursor:pointer;color:#1f2833}
+.props-btn:hover:not(:disabled){background:#eef2f6}
+.props-btn:disabled{opacity:.45;cursor:default}
+.props-btn.primary{background:#0067c0;border-color:#0067c0;color:#fff}
+.props-btn.primary:hover{background:#1a78d0}
+
