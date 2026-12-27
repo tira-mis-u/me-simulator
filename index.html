@@ -20,26 +20,54 @@
 </head>
 <body>
 <div id="c"></div>
-<div id="loadmsg">Đang tải Three.js…</div>
+<div id="loadmsg" role="status">
+  <p>Đang tải căn phòng 3D…</p>
+  <button class="ov-close hidden" type="button" onclick="location.reload()">Tải lại</button>
+</div>
 
 <div id="tip" class="hidden"></div>
-<div id="toast"></div>
-<div id="hints"><i class="fa-solid fa-computer-mouse"></i> <b>Click khoảng trống</b> = bật chế độ FPS (chuột tự do như Minecraft) · <b>WASD/mũi tên</b> di chuyển · <b>Space</b> nhảy · <b>Click đồ vật</b> tương tác · Esc thoát</div>
+<div id="toast" role="status"></div>
+<aside id="hints" aria-label="Hướng dẫn điều khiển">
+  <p><b>Dùng máy tính</b> · Bật ổ điện dưới bàn, bật thùng PC, rồi chọn màn hình.</p>
+  <p class="mouse-hints">Kéo để nhìn quanh · Bấm đồ vật để tương tác · WASD hoặc mũi tên để đi · Space để nhảy</p>
+  <p class="touch-hints">Vuốt để nhìn quanh · Chạm đồ vật để tương tác · Giữ nút mũi tên để đi</p>
+</aside>
 
 <div id="hud">
-  <button id="btnTime" title="Ngày / Đêm"><i class="fa-solid fa-moon"></i></button>
-  <button id="btnReset" title="Đặt lại căn phòng"><i class="fa-solid fa-rotate-left"></i></button>
-  <button id="btnGear" title="Cài đặt"><i class="fa-solid fa-gear"></i></button>
+  <button id="btnLook" type="button" title="Khóa chuột để nhìn quanh" aria-pressed="false"><i class="fa-solid fa-crosshairs" aria-hidden="true"></i></button>
+  <button id="btnTime" type="button" title="Chuyển sang ban đêm">🌙</button>
+  <button id="btnHelp" type="button" title="Hướng dẫn" aria-controls="hints" aria-expanded="true"><i class="fa-solid fa-circle-question" aria-hidden="true"></i></button>
+  <button id="btnGear" type="button" title="Cài đặt" aria-controls="gearPanel" aria-expanded="false"><i class="fa-solid fa-gear" aria-hidden="true"></i></button>
 </div>
 <div id="gearPanel" class="hidden">
-  <label>Âm lượng</label>
+  <label for="rngVol">Âm lượng</label>
   <input type="range" id="rngVol" min="0" max="1" step="0.05" value="0.7">
-  <label>Độ nhạy chuột</label>
+  <label for="rngSens">Độ nhạy góc nhìn</label>
   <input type="range" id="rngSens" min="0.3" max="2" step="0.1" value="1">
+  <button id="btnReset" class="ov-close" type="button">Đặt lại căn phòng</button>
 </div>
+<div id="touchMove" role="group" aria-label="Di chuyển trong phòng">
+  <button type="button" data-move="ArrowUp" aria-label="Tiến">↑</button>
+  <button type="button" data-move="ArrowLeft" aria-label="Sang trái">←</button>
+  <button type="button" data-move="ArrowDown" aria-label="Lùi">↓</button>
+  <button type="button" data-move="ArrowRight" aria-label="Sang phải">→</button>
+</div>
+<button id="btnStand" class="ov-close hidden" type="button">Đứng dậy</button>
 
-<div id="deskOverlay" class="overlay hidden">
-  <div id="screenEl">
+<dialog id="resetRoom" aria-labelledby="resetTitle" aria-describedby="resetDescription">
+  <form method="dialog">
+    <h2 id="resetTitle">Đặt lại căn phòng?</h2>
+    <p id="resetDescription">Thiết bị sẽ tắt và các ứng dụng trên PC sẽ đóng. Tệp đã lưu vẫn được giữ.</p>
+    <div class="reset-actions">
+      <button class="ov-close" value="cancel" autofocus>Hủy</button>
+      <button class="ov-close" value="reset">Đặt lại</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="deskOverlay" class="overlay hidden" role="dialog" aria-modal="true" aria-label="Màn hình máy tính">
+  <button class="ov-close" id="deskClose" type="button">Rời màn hình</button>
+  <div id="screenEl" lang="en">
     <div id="wallpaper"></div>
     <div id="hostDropTip"></div>
     <div id="deskIcons"></div>
@@ -52,15 +80,14 @@
       <div id="tbTray"></div>
     </div>
   </div>
-  <button class="ov-close" id="deskClose" title="Leave the screen (Esc)"><span class="ovc-x">✕</span><span class="ovc-t">Leave screen · Esc</span></button>
 </div>
 
-<div id="phoneOverlay" class="overlay hidden">
+<div id="phoneOverlay" class="overlay hidden" role="dialog" aria-modal="true" aria-label="Điện thoại">
   <div id="phoneShell">
     <div id="phoneScreen"></div>
-    <button id="phonePwr" title="Nút nguồn"></button>
+    <button id="phonePwr" type="button" title="Nút nguồn" aria-pressed="false" aria-controls="phoneScreen"><i class="fa-solid fa-power-off" aria-hidden="true"></i></button>
   </div>
-  <button class="ov-close" id="phoneDown">Đặt điện thoại xuống (Esc)</button>
+  <button class="ov-close" id="phoneDown" type="button">Đặt điện thoại xuống</button>
 </div>
 
 <script type="importmap">
@@ -69,6 +96,13 @@
   "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
 }}
 </script>
-<script type="module" src="./src/app.js"></script>
+<script type="module">
+  import('./src/app.js').catch(error => {
+    console.error(error);
+    const load = document.getElementById('loadmsg');
+    load.querySelector('p').textContent = 'Không tải được căn phòng 3D. Hãy kiểm tra kết nối mạng và khả năng hỗ trợ WebGL của trình duyệt.';
+    load.querySelector('button').classList.remove('hidden');
+  });
+</script>
 </body>
 </html>

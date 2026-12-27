@@ -2,7 +2,7 @@
 // DESKTOP UI — Single unified module
 // All shell, WM, apps, and services in one shared scope.
 // ============================================================
-import { store, uiGet, uiSet, fsResolve, fsList, fsParent, fsCanon, fsIsVirtual, fsWritable, fsDisplayPath, driveInfo, fmtBytes, DISK_C_GB, DISK_D_GB } from '../core/state.js';
+import { store, uiGet, uiSet, fsResolve, fsList, fsParent, fsCanon, fsIsVirtual, fsWritable, fsDisplayPath, fsReplayTransfer, fsCloneEntry, fsLocateFile, fsFileRef, fsRevision, fsWriteContent, saveDocument, saveNewEntries, saveTransfer, driveInfo, fmtBytes, DISK_C_GB, DISK_D_GB } from '../core/state.js';
 import * as audio from '../engine/audio.js';
 import { fi, fc, ffile } from './fluent.js';
 
@@ -86,11 +86,11 @@ function inputSet(patch) {
 function live(el) { return !!(el && el.isConnected); }
 function inputActiveScope() {
   if (live(lockEl) || document.querySelector('.lock-screen')) return 'lock';
-  if (document.querySelector('.w11dlg-wrap') || document.querySelector('.props-dlg')) return 'modal';
+  if (document.querySelector('.w11dlg-wrap:not([inert]), .props-dlg')) return 'modal';
   if (document.querySelector('.w11ctx')) return 'menu';
   if (startOpen || searchOpen || live(clipHistEl) || live(qsEl) || live(calFlyoutEl) ||
       document.querySelector('.alttab-wrap') || document.querySelector('.taskview') ||   // ADR-34
-      document.querySelector('.snap-flyout') ||                                          // ADR-46
+      live(snapAssistEl) || document.querySelector('.snap-flyout') ||
       document.querySelector('.snip-overlay') ||                                         // ADR-51
       (powerFly && !powerFly.classList.contains('hidden'))) return 'popup';
   if (inputState.focusOwner.kind === 'window' && inputState.focusOwner.id && windows.has(inputState.focusOwner.id))
@@ -254,6 +254,7 @@ function inputDispatch(e) {
     inputState.modifierState = { ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey };
     inputState.keyboardLayout.altGr = !!(e.getModifierState && e.getModifierState('AltGraph'));
     if (!visible) return false;
+    if (store.get().pc.sleeping) return false;
     if (shortcutDispatch(e)) return true;
     const scope = inputActiveScope();
     for (const h of rawKeyHandlers) {
@@ -556,7 +557,7 @@ const APPS = {
              // Windows: Edge là trình đọc PDF/ảnh SVG mặc định
              exts: ['pdf'],
              openWithTest: name => /\.(pdf|htm|html|svg)$/i.test(name),
-             openFile: (f, dir) => { edgePage = 'pdf:' + fsCanon(dir) + '/' + f.name; launch('edge'); } },
+             openFile: (f, dir) => edgeOpenPage('pdf:' + fsCanon(dir) + '/' + f.name) },
   files:   { name: 'File Explorer', deskLabel: 'Explorer', icon: 'folderOpen', geo: { w: 860, h: 560 },
              exe: 'explorer', keywords: ['folder', 'files'],
              jumpList: () => uiGet('recentDirs', []).slice(0, 5).map(d2 => ({
@@ -576,7 +577,7 @@ const APPS = {
              // Rollback = đổi cờ này về false, KHÔNG cần revert code.
              multiInstance: true,
              openWithTest: () => true,
-             openFile: (f, dir) => npOpenExternal(dir, f.name),   // ADR-14 seam (mirror ADR-8)
+             openFile: (f, dir, winId) => npOpenExternal(dir, f.name, winId),
              jumpList: () => uiGet('recentFiles', []).slice(0, 5).map(r => ({
                icon: 'file', label: esc(r.name), action: () => {
                  const ff = fsList(store.get().fs, r.dir).find(x => x.type !== 'folder' && x.name === r.name);
@@ -587,7 +588,7 @@ const APPS = {
              // ADR-62: Paint mở được ảnh có sẵn (trước đây KHÔNG khai báo openFile ⇒ Explorer,
              // "Open with" và file-association đều không tới được Paint).
              exts: ['png', 'jpg', 'jpeg', 'bmp', 'gif', 'webp'],
-             openWithTest: () => true,
+             openWithTest: name => /\.(png|jpe?g|gif|bmp|webp)$/i.test(name),
              openFile: (f, dir) => ptOpenExternal(dir, f.name) },
   code:    { name: 'VS Code', assocName: 'Visual Studio Code', icon: 'code', dark: true, geo: { w: 900, h: 600 },
              multiInstance: true,   // ADR-57 Phase 10 (sau 7f)
@@ -595,7 +596,7 @@ const APPS = {
              exts: ['js', 'ts', 'jsx', 'tsx', 'json', 'html', 'css', 'py', 'md', 'c', 'cpp', 'h',
                     'java', 'rs', 'go', 'sh', 'xml', 'yml', 'yaml', 'sql'],
              openWithTest: () => true,
-             openFile: (f, dir) => ideOpenExternal(dir + '/' + f.name),
+             openFile: (f, dir, winId) => ideOpenExternal(dir + '/' + f.name, winId),
              jumpList: () => ideS().tabs.filter(f => !f.startsWith('untitled:')).slice(0, 5).map(f => ({
                icon: 'file', label: esc(idePathName(f)), action: () => ideOpenExternal(f) })) },
   calc:    { name: 'Calculator', icon: 'calc', geo: { w: 330, h: 510 },
@@ -606,7 +607,7 @@ const APPS = {
              exts: ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp'],
              defaultFor: ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp'],   // Windows mở ảnh bằng Photos
              openWithTest: name => /\.(png|jpe?g|gif|bmp|webp)$/i.test(name),
-             openFile: (f, dir) => phOpenExternal(dir, f.name) },   // ADR-16 seam (mirror ADR-8/14)
+             openFile: (f, dir, winId) => phOpenExternal(dir, f.name, winId) },
   settings:{ name: 'Settings', icon: 'settings', geo: { w: 860, h: 560 },
              exe: 'SystemSettings', keywords: ['control panel', 'preferences'] },
   snip:    { name: 'Snipping Tool', icon: 'snip', geo: { w: 560, h: 460 },
@@ -812,7 +813,8 @@ const UNDO_CAP = 30;
 // 'new'/'paste'/'deskmove' đều hiện sai là "Delete")
 function undoLabelOf(op) {
   if (!op) return '';
-  return { rename: 'Rename', move: 'Move', delete: 'Delete',
+  if (op.type === 'transfer') return op.label;
+  return { rename: 'Rename', delete: 'Delete',
            paste: 'Copy', new: 'New', deskmove: 'Move' }[op.type] || '';
 }
 function undoCanUndo() { return undoStack.length > 0; }
@@ -828,6 +830,7 @@ function doUndo() {
   const op = undoStack.pop();
   if (!op) return;
   audio.click();
+  let blocked = 0;
   store.set(st => {
     if (op.type === 'delete') {
       // ADR-20: định danh theo rbId; origin mất/trùng tên ở đích → item GIỮ trong bin (không push mù)
@@ -839,11 +842,11 @@ function doUndo() {
         const i = en.id ? tc.findIndex(x => x.rbId === en.id) : tc.findIndex(x => x.name === en.name);
         if (i < 0) continue;
         const destNode = fsResolve(st.fs, en.dir);
-        if (!destNode || destNode.children.some(x => x.name === tc[i].name)) continue;
-        const [raw] = tc.splice(i, 1);
-        const item = { ...raw }; delete item.rbId; delete item.origin; delete item.delTime;
+        if (!destNode?.children || destNode.children.some(x => x.name === tc[i].name)) { blocked++; continue; }
+        const [item] = tc.splice(i, 1);
+        delete item.rbId; delete item.origin; delete item.delTime;
         destNode.children.push(item);
-        restored.push({ name: item.name, dir: en.dir });
+        restored.push({ file: item, dir: en.dir, id: en.id });
       }
       op._redo = { restored };
     } else if (op.type === 'paste' || op.type === 'new') {
@@ -852,12 +855,15 @@ function doUndo() {
       withDir(st, op.dir, ch => {
         for (const nm of (op.names || [op.name])) {
           const i = ch.findIndex(x => x.name === nm);
-          if (i >= 0) removed.push(structuredClone(ch[i])), ch.splice(i, 1);
+          if (i >= 0) removed.push(ch.splice(i, 1)[0]);
         }
       });
       op._redo = { removed };
     } else if (op.type === 'rename') {
-      withDir(st, op.dir, ch => { const f = ch.find(x => x.name === op.to); if (f && !ch.some(x => x.name === op.from)) f.name = op.from; });
+      withDir(st, op.dir, ch => {
+        const file = ch.find(x => x.name === op.to && (!op.file || x === op.file));
+        if (file && !ch.some(x => x.name === op.from)) file.name = op.from;
+      });
     } else if (op.type === 'deskmove') {
       // ISSUE-1: undo MỘT op nhóm — trả mọi icon về vị trí cũ (positions map)
       const pm = uiGet('deskIconPos', {});
@@ -869,19 +875,13 @@ function doUndo() {
         if (pos) pm[id] = pos; else delete pm[id];
       }
       uiSet('deskIconPos', pm);
-    } else if (op.type === 'move') {
-      // đảo move drag-drop
-      const dst = fsResolve(st.fs, op.toDir);
-      const movedBack = [];       // ADR-32
-      for (const nm of op.names) {
-        const i = dst.children.findIndex(x => x.name === nm);
-        if (i >= 0) { const [item] = dst.children.splice(i, 1); withDir(st, op.fromDir, ch => ch.push(item)); movedBack.push(nm); }
-      }
-      op._redo = { movedBack };
+    } else if (op.type === 'transfer') {
+      op.records = fsReplayTransfer(st.fs, op.records, true);
     }
   });
-  redoStack.push(op);             // ADR-32: op đã đảo → sẵn sàng làm lại
+  if (op.type !== 'transfer' || op.records.length) redoStack.push(op);
   if (redoStack.length > UNDO_CAP) redoStack.shift();
+  if (blocked) showToast({ title: 'File Explorer', body: 'Some items are still in the Recycle Bin because their original locations are unavailable or already contain an item with that name.' });
   refreshFilesWin(); renderShell();
 }
 // ═══ ADR-32: REDO — áp dụng lại CHIỀU THUẬN của op vừa undo ═══
@@ -900,11 +900,11 @@ function doRedo() {
       const ids = op.rbIds || [];
       list.forEach((en, k) => {
         const src = fsResolve(st.fs, en.dir);
-        if (!src) return;
-        const i = src.children.findIndex(x => x.name === en.name);
+        if (!src?.children) return;
+        const i = src.children.findIndex(x => en.file ? x === en.file : x.name === en.name);
         if (i < 0) return;
         const [item] = src.children.splice(i, 1);
-        item.rbId = ids[k] || ('rb' + clockNow() + '_' + k);
+        item.rbId = en.id || ids[k] || ('rb' + clockNow() + '_' + k);
         item.origin = en.dir;
         item.delTime = clockNow();
         tc.push(item);
@@ -912,29 +912,24 @@ function doRedo() {
     } else if (op.type === 'paste' || op.type === 'new') {
       const items = op._redo?.removed || [];
       withDir(st, op.dir, ch => {
-        for (const it of items) if (!ch.some(x => x.name === it.name)) ch.push(structuredClone(it));
+        for (const it of items) if (!ch.some(x => x.name === it.name)) ch.push(it);
       });
     } else if (op.type === 'rename') {
-      withDir(st, op.dir, ch => { const f = ch.find(x => x.name === op.from); if (f && !ch.some(x => x.name === op.to)) f.name = op.to; });
+      withDir(st, op.dir, ch => {
+        const file = ch.find(x => x.name === op.from && (!op.file || x === op.file));
+        if (file && !ch.some(x => x.name === op.to)) file.name = op.to;
+      });
     } else if (op.type === 'deskmove') {
       // undo đã ghi vị trí CŨ; redo cần vị trí SAU op — chụp lại lúc undo chạy
       const pm = uiGet('deskIconPos', {});
       const after = op._redoPositions || {};
       for (const [id, pos] of Object.entries(after)) { if (pos) pm[id] = pos; else delete pm[id]; }
       uiSet('deskIconPos', pm);
-    } else if (op.type === 'move') {
-      const names = op._redo?.movedBack || op.names;
-      for (const nm of names) {
-        const srcNode = fsResolve(st.fs, op.fromDir);
-        if (!srcNode) continue;
-        const i = srcNode.children.findIndex(x => x.name === nm);
-        if (i < 0) continue;
-        const [item] = srcNode.children.splice(i, 1);
-        withDir(st, op.toDir, ch => ch.push(item));
-      }
+    } else if (op.type === 'transfer') {
+      op.records = fsReplayTransfer(st.fs, op.records, false);
     }
   });
-  undoStack.push(op);             // đối xứng: redo xong lại undo được
+  if (op.type !== 'transfer' || op.records.length) undoStack.push(op);
   if (undoStack.length > UNDO_CAP) undoStack.shift();
   refreshFilesWin(); renderShell();
 }
@@ -1102,7 +1097,7 @@ function navTo(path, { push = true } = {}) {
   persistShell();
 }
 let notepadFile = null;
-let edgeURL = '', edgePage = 'ntp';
+let edgeIntent = null;
 // ADR-61: banner khởi động PowerShell = hằng số dùng chung (phiên mới của cửa sổ thứ hai).
 const TERM_BANNER = ['Windows PowerShell', 'Copyright (C) Microsoft Corporation. All rights reserved.', ''];
 let termLog = TERM_BANNER.slice();
@@ -1155,7 +1150,7 @@ function isOpen() { return visible; }
 // ADR-31 bug 12: app.js hỏi trước khi coi Esc là "rời màn hình".
 // true = Windows đang sở hữu Esc (popup/menu/modal/lock/cửa sổ đang focus).
 function escapeOwned() {
-  if (!visible) return false;
+  if (!visible || store.get().pc.sleeping) return false;
   const sc = inputActiveScope();
   return sc !== 'desktop';
 }
@@ -1171,12 +1166,12 @@ function clockTickSchedule() {
 clockTickSchedule();
 
 function open() {
+  if (store.get().pc.sleeping && store.derived().powered.monitor) powerWake();
   const d = store.derived();
   if (d.screen !== 'DESKTOP') return false;
   hydrateShellState();          // P10: khôi phục trạng thái shell đã lưu
   visible = true;
   overlay.classList.remove('hidden');
-  document.body.classList.add('in-windows');   // ẩn chrome phòng 3D (hints/HUD tiếng Việt)
   applySettingsToggles();       // P7: transparency/animations theo settings đã lưu
   a11yApply();                  // ADR-59: khôi phục text size/contrast/pointer đã lưu
   applyScreenBrightness();      // độ sáng màn hình đã lưu
@@ -1187,6 +1182,7 @@ function open() {
   inputReleaseAll('session-enter');
   window.__RELEASE_GAME_KEYS?.();
   inputSetFocus('desktop', null);
+  document.getElementById('deskClose').focus({ preventScroll: true });
   renderShell();
   powerLockRestore();           // ADR-29: boot vào lock screen nếu phiên trước đang khóa
   return true;
@@ -1197,14 +1193,23 @@ function open() {
 // sau khi rời màn hình. Destroy giờ CHỈ ở 2 nơi hợp lệ: closeWin(id) (user đóng
 // từng app) và destroyAllWindows() (PC power-off / reset phòng).
 function close() {
+  const wasVisible = visible;
   visible = false; startOpen = false; searchOpen = false;
   inputReleaseAll('session-leave');       // ADR-31: không mang phím/capture ra ngoài
   hideSnapFlyout(); hideTbPreview(); closeCtxMenu(); closeCalFlyout(); closeQuickSettings(); closeClipHistory();
+  clearTimeout(snipDelayTimer);
+  snipClose();
   overlay.classList.add('hidden');   // windows GIỮ NGUYÊN trong Map + DOM (ẩn theo overlay)
-  document.body.classList.remove('in-windows');   // trả lại chrome của căn phòng
+  if (wasVisible) document.querySelector('#c canvas')?.focus({ preventScroll: true });
 }
 // nơi DUY NHẤT được hủy hàng loạt — chỉ khi máy thật sự tắt
 function destroyAllWindows() {
+  recoverEditorDrafts();
+  ptLoadId++;
+  ptRestoring = false;
+  clipboard = null;
+  undoStack.length = 0;
+  redoStack.length = 0;
   windows.forEach(w => { clearTimeout(w._minT); clearTimeout(w._openT); w.el.remove(); });
   windows.clear();
   winEscHandlers.clear();
@@ -1215,6 +1220,9 @@ function destroyAllWindows() {
   // desktop chết, Start không mở được (đo được). Máy thật tắt điện = mọi surface biến mất.
   [...dialogCancels].forEach(fn => { try { fn(); } catch (e) { console.error(e); } });
   dialogCancels.clear();
+  snipOverlayEl?.__rawKey?.();
+  sleepVeilEl?.remove(); sleepVeilEl = null;
+  lockEl?.remove(); lockEl = null;
   document.querySelectorAll('.w11dlg-wrap, .props-dlg, .w11ctx, .clip-flyout, .qs-flyout, .cal-flyout, .alttab-wrap, .snap-assist, .tb-preview, .snap-flyout, .taskview, .snip-overlay')
     .forEach(x => x.remove());
   ctxRoot = null; clipHistEl = null; qsEl = null; calFlyoutEl = null; altTabEl = null; taskViewEl = null; snipOverlayEl = null;
@@ -1238,7 +1246,8 @@ store.subscribe(() => {
   // AUDIT-FIX (bug B): điều kiện cũ `windows.size` bỏ sót trường hợp KHÔNG có cửa sổ
   // nào nhưng vẫn còn dialog/menu/flyout mở → chúng SỐNG SÓT qua power-off và modal
   // mồ côi chiếm quyền bàn phím ở phiên boot sau (đo được: Ctrl+A và Start chết).
-  if (d0.screen !== 'DESKTOP' && (windows.size || dialogCancels.size || document.querySelector('.w11dlg-wrap, .props-dlg, .w11ctx, .clip-flyout, .qs-flyout, .cal-flyout, .alttab-wrap, .taskview'))) {
+  if (!d0.pcOn && (windows.size || clipboard || undoStack.length || redoStack.length || dialogCancels.size || sleepVeilEl || lockEl ||
+      document.querySelector('.w11dlg-wrap, .props-dlg, .w11ctx, .clip-flyout, .qs-flyout, .cal-flyout, .alttab-wrap, .taskview'))) {
     destroyAllWindows(); if (visible) close();
   }
 });
@@ -1249,13 +1258,19 @@ store.subscribe(() => {
   // thiếu guard này sleep âm thầm set visible=false → Win+L/toast chết sau wake (bug tìm ra ở verify 16)
   if (store.get().pc.sleeping) return;
   if (d.screen !== 'DESKTOP') { close(); return; }
+  ideRefreshFromDisk();
   renderShell();
   // live-refresh open reactive apps
-  ['files', 'taskmgr', 'settings', 'photos', 'code'].forEach(id => {
-    const w = windows.get(id);
-    if (w && !w.minimized) renderAppBody(id, w.el.querySelector('.app-body'));
-  });
+  for (const [id, win] of windows) if (!win.minimized && !win._closing) refreshRunningApp(id, win);
 });
+
+function refreshRunningApp(id, win) {
+  const body = win.el.querySelector('.app-body');
+  const current = document.activeElement;
+  if (win.appId === 'files' && body.contains(current) && current.matches('.addr-in, .ren-input, #xSearch')) return;
+  if (['files', 'taskmgr', 'settings', 'photos', 'code'].includes(win.appId)) renderAppBody(id, body);
+  else body.__refreshFileLabels?.();
+}
 
 // ═══════════════ ADR-30: CLOCK & TIME SERVICE ═══════════════
 
@@ -1296,7 +1311,11 @@ function clockSet(patch) {
 function clockAdvance(ms) { clockOffset += ms; clockNotify(); }
 function clockNotify() {
   const tc = document.getElementById('trayClock');
-  if (tc) tc.innerHTML = clockTime() + '<br>' + clockDateStr();
+  if (tc) {
+    tc.querySelector('.tray-time').textContent = clockTime();
+    tc.querySelector('.tray-date span').textContent = clockDateStr();
+    tc.setAttribute('aria-label', 'Calendar and notifications, ' + clockTime() + ', ' + clockDateStr());
+  }
   refreshFilesWin();   // ADR-30: format đổi → Explorer Modified re-render (surface thời gian sống)
   clockSubs.forEach(f => { try { f(clockNow()); } catch {} });
 }
@@ -1361,24 +1380,12 @@ function openAltTab() {
     const wr = rec.el.getBoundingClientRect();
     return `<div class="alttab-card ${i === altTabIdx ? 'sel' : ''}" data-ati="${i}">
       <div class="alttab-thumb" data-thumb="${id}"></div>
-      <div class="alttab-label">${appIcon(appOfWin(id), 14)} ${winTitleOf(id)}</div>
+      <div class="alttab-label">${appIcon(appOfWin(id), 14)} ${esc(winTitleOf(id))}</div>
     </div>`;
   }).join('')}</div>`;
   document.getElementById('screenEl').appendChild(wrap);
   // thumbnail = DOM clone thật (như taskbar preview)
-  wrap.querySelectorAll('[data-thumb]').forEach(t => {
-    const rec = windows.get(t.dataset.thumb);
-    const wr = rec.el.getBoundingClientRect();
-    if (!rec.minimized && wr.width > 0) {
-      const clone = rec.el.cloneNode(true);
-      clone.classList.remove('inactive');
-      clone.style.cssText = `position:absolute;left:0;top:0;width:${wr.width}px;height:${wr.height}px;`
-        + `transform:scale(${Math.min(168 / wr.width, 94 / wr.height)});transform-origin:0 0;pointer-events:none;box-shadow:none;`;
-      t.appendChild(clone);
-    } else {
-      t.innerHTML = `<div class="tbp-min">${appIcon(t.dataset.thumb, 28)}</div>`;
-    }
-  });
+  wrap.querySelectorAll('[data-thumb]').forEach(t => fillWindowPreview(t, t.dataset.thumb));
   requestAnimationFrame(() => wrap.classList.add('open'));
   altTabEl = wrap;
 }
@@ -1435,22 +1442,6 @@ function closeTaskView() {
   inputSetFocus('desktop', null);          // ADR-31: trả bàn phím về desktop
 }
 function toggleTaskView() { taskViewEl ? closeTaskView() : openTaskView(); }
-function tvThumb(host, id) {
-  const rec = windows.get(id);
-  if (!rec) return;
-  const wr = rec.el.getBoundingClientRect();
-  // cửa sổ minimized hoặc ở desktop khác có width 0 → dùng icon (đúng pattern Alt+Tab)
-  if (!rec.minimized && wr.width > 0) {
-    const clone = rec.el.cloneNode(true);
-    clone.classList.remove('inactive');
-    clone.style.cssText = `position:absolute;left:0;top:0;width:${wr.width}px;height:${wr.height}px;`
-      + `transform:scale(${Math.min(232 / wr.width, 132 / wr.height)});transform-origin:0 0;`
-      + 'pointer-events:none;margin:0;box-shadow:none;display:flex';
-    host.appendChild(clone);
-  } else {
-    host.innerHTML = `<div class="tbp-min">${appIcon(id, 34)}</div>`;
-  }
-}
 function openTaskView() {
   closeTaskView();
   const wrap = document.createElement('div');
@@ -1475,7 +1466,7 @@ function openTaskView() {
         : ''}
     </div>`;
   document.getElementById('screenEl').appendChild(wrap);
-  wrap.querySelectorAll('[data-tvthumb]').forEach(t => tvThumb(t, t.dataset.tvthumb));
+  wrap.querySelectorAll('[data-tvthumb]').forEach(t => fillWindowPreview(t, t.dataset.tvthumb));
   requestAnimationFrame(() => wrap.classList.add('open'));
   taskViewEl = wrap;
 
@@ -1572,6 +1563,9 @@ function hideSnapAssist() {
 }
 function showSnapAssist(snappedId, zone) {
   hideSnapAssist();
+  const snapped = windows.get(snappedId);
+  if (!snapped || snapped._closing || snapped.minimized || snapped.maximized || !vdeskOnCur(snappedId) ||
+      snapped._snapZone?.x !== zone.x || snapped._snapZone?.h !== zone.h) return;
   // chỉ trigger cho snap nửa trái/phải; cần ≥1 cửa sổ khác đang mở
   const others = [...windows.entries()].filter(([id, w]) => id !== snappedId && !w.minimized && vdeskOnCur(id)).map(([id]) => id);
   if (!others.length || zone.w !== .5 || zone.h !== 1) return;
@@ -1582,35 +1576,26 @@ function showSnapAssist(snappedId, zone) {
   wrap.style.cssText = `left:${otherX}px;top:0;width:${wa.w / 2}px;height:${wa.h}px`;
   wrap.innerHTML = `<div class="sa-grid">${others.map(id => {
     const rec = windows.get(id);
-    return `<div class="sa-card" data-said="${id}">
+    return `<div class="sa-card" role="button" tabindex="0" data-said="${id}">
       <div class="sa-thumb" data-sathumb="${id}"></div>
-      <div class="alttab-label">${appIcon(appOfWin(id), 14)} ${winTitleOf(id)}</div></div>`;
+      <div class="alttab-label">${appIcon(appOfWin(id), 14)} ${esc(winTitleOf(id))}</div></div>`;
   }).join('')}</div>`;
   document.getElementById('screenEl').appendChild(wrap);
-  wrap.querySelectorAll('[data-sathumb]').forEach(t => {
-    const rec = windows.get(t.dataset.sathumb);
-    const wr = rec.el.getBoundingClientRect();
-    if (wr.width > 0) {
-      const clone = rec.el.cloneNode(true);
-      clone.classList.remove('inactive');
-      clone.style.cssText = `position:absolute;left:0;top:0;width:${wr.width}px;height:${wr.height}px;`
-        + `transform:scale(${Math.min(180 / wr.width, 104 / wr.height)});transform-origin:0 0;pointer-events:none;box-shadow:none;`;
-      t.appendChild(clone);
-    }
-  });
+  wrap.querySelectorAll('[data-sathumb]').forEach(t => fillWindowPreview(t, t.dataset.sathumb));
   requestAnimationFrame(() => wrap.classList.add('open'));
-  wrap.querySelectorAll('.sa-card').forEach(c => c.onclick = () => {
-    const id = c.dataset.said;
-    hideSnapAssist();
-    snapWindowTo(windows.get(id), { x: otherX === 0 ? 0 : .5, y: 0, w: .5, h: 1 }, { assist: false });
-    focusWin(id);
+  wrap.querySelectorAll('.sa-card').forEach(c => {
+    c.onclick = () => {
+      const id = c.dataset.said;
+      hideSnapAssist();
+      if (!windows.has(id)) return;
+      snapWindowTo(windows.get(id), { x: otherX === 0 ? 0 : .5, y: 0, w: .5, h: 1 }, { assist: false });
+      focusWin(id);
+      wsSave(id);
+    };
+    c.onkeydown = e => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); c.click(); }
+    };
   });
-  // click ngoài / Esc → bỏ qua (Windows behavior); guard target không phải Element
-  const dismiss = e => {
-    const t = e.target instanceof Element ? e.target : null;
-    if (!t || !t.closest('.snap-assist')) { hideSnapAssist(); removeEventListener('pointerdown', dismiss, true); }
-  };
-  addEventListener('pointerdown', dismiss, true);
   snapAssistEl = wrap;
 }
 
@@ -1621,15 +1606,7 @@ let focusedWinId = null;
 function winArrowSnap(e) {
   const rec = focusedWinId && windows.get(focusedWinId);
   if (!rec || rec.minimized) return;
-  const setMaxCls = on => {
-    rec.maximized = on;
-    rec.el.classList.add('sizing');
-    clearTimeout(rec.el.__sizeT);
-    rec.el.__sizeT = setTimeout(() => rec.el.classList.remove('sizing'), 240);
-    rec.el.classList.toggle('max', on);
-    const mb = rec.el.querySelector('[data-c="max"]');
-    if (mb) { mb.innerHTML = on ? fi('restoreDown', 13) : fi('maximize', 13); }
-  };
+  const setMaxCls = rec._setMax;
   // Windows: sau khi đã snap NỬA màn hình, Win+↑/↓ chia tiếp thành GÓC PHẦN TƯ.
   const half = rec._snapZone;
   if (e.key === 'ArrowUp') {
@@ -2022,7 +1999,7 @@ function renderShell() {
           const ff = ch.find(x => x.name === prevName);
           if (ff) { ff.name = nv; ff.mtime = clockNow(); }
         }));
-        pushUndo({ type: 'rename', dir: 'Desktop', from: prevName, to: nv });
+        pushUndo({ type: 'rename', dir: 'Desktop', from: prevName, to: nv, file: f });
       } else renderShell();
     };
     inp.onkeydown = e => {
@@ -2039,7 +2016,12 @@ function renderShell() {
     if (e.target instanceof Element &&
         (e.target.closest('.app-window') || e.target.closest('.w11ctx') ||
          e.target.closest('.props-dlg') || e.target.closest('.w11dlg') ||
-         e.target.closest('#startMenu') || e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+         e.target.closest('#startMenu, #taskbar, #deskClose') || e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+    if (e.key === 'Enter' && !e.altKey && e.target.matches?.('.dicon') && e.target.dataset.iconId !== deskFocusId) {
+      const file = dirList('Desktop').find(entry => entry.name === e.target.dataset.file);
+      if (file) { e.preventDefault(); openEntry(file, 'Desktop'); }
+      return;
+    }
     const allIcons = [...deskIcons.querySelectorAll('.dicon')];
     if (!allIcons.length) return;
     const pm = uiGet('deskIconPos', {});
@@ -2408,15 +2390,18 @@ function renderShell() {
     return `<button class="tb-ico ${cls}${stacked}" data-l="${id}" title="${APPS[id].name}${wins.length > 1 ? ` (${wins.length} windows)` : ''}">${appIcon(id, 22)}${ring}${badge}</button>`;
   };
   // P7: taskbar layout Win11 — Start · Search · Task View · Widgets · pinned
+  const taskbar = document.getElementById('taskbar');
+  const taskbarFocus = taskbar.contains(document.activeElement) ? document.activeElement : null;
+  const taskbarScroll = tbCenter.scrollLeft;
   tbCenter.innerHTML = `
-    <button class="tb-ico" id="tbStart" title="Start">
+    <button class="tb-ico" id="tbStart" title="Start" aria-controls="startMenu" aria-expanded="${startOpen}">
       <svg width="20" height="20" viewBox="0 0 20 20"><g fill="#4cc2ff">
         <rect x="1" y="1" width="8.4" height="8.4" rx="1"/><rect x="10.6" y="1" width="8.4" height="8.4" rx="1"/>
         <rect x="1" y="10.6" width="8.4" height="8.4" rx="1"/><rect x="10.6" y="10.6" width="8.4" height="8.4" rx="1"/>
       </g></svg></button>
-    <button class="tb-ico" id="tbSearch" title="Search">${fi('search', 19)}</button>
+    <button class="tb-ico" id="tbSearch" title="Search" aria-controls="startMenu" aria-expanded="${searchOpen}">${fi('search', 19)}</button>
     <button class="tb-ico" id="tbTaskview" title="Task View">${fi('taskview', 19)}</button>
-    <button class="tb-ico" id="tbWidgets" title="Widgets">${fc('widgets', 19)}</button>
+    <button class="tb-ico" id="tbWidgets" title="Room widgets">${fc('widgets', 19)}</button>
     ${tbAppIds.map(tbBtn).join('')}`;
   // ADR-34: Task View = surface toàn màn hình thật (grid cửa sổ + strip desktop ảo)
   tbCenter.querySelector('#tbTaskview').onclick = e => {
@@ -2427,9 +2412,9 @@ function renderShell() {
     e.stopPropagation(); audio.click();
     const t = store.get().time;
     showCtxMenu(e.clientX - 120, e.clientY - 140, [
-      { icon: 'clock', label: `<b>${new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}</b>`, action: () => {} },
+      { icon: 'clock', label: `<b>${new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}</b>`, disabled: true },
       { sep: true },
-      { icon: 'moon', label: t === 'day' ? 'Hà Nội — 31°C, trời nắng' : 'Hà Nội — 26°C, đêm quang mây', action: () => {} },
+      { icon: t === 'day' ? 'display' : 'moon', label: t === 'day' ? 'Daytime in the room' : 'Nighttime in the room', disabled: true },
       { icon: 'chart', label: `PC uptime: ${(() => {
           const ms = Date.now() - sessionStartedAt;
           const h = Math.floor(ms / 3600000), m = Math.floor(ms / 60000) % 60, sec = Math.floor(ms / 1000) % 60;
@@ -2438,7 +2423,7 @@ function renderShell() {
       { icon: 'display', label: `Windows 11 Pro · ${[...windows.keys()].length} window(s) open`, action: () => settingsGoto('about') },
     ]);
   };
-  document.getElementById('taskbar').oncontextmenu = e => {
+  taskbar.oncontextmenu = e => {
     if (e.target.closest('.tb-ico')) return;
     e.preventDefault();
     // menu mọc LÊN TRÊN từ taskbar (bounds-clamp tự kéo lên vì đụng mép dưới)
@@ -2482,7 +2467,7 @@ function renderShell() {
       accept: () => !!APPS[b.dataset.l]?.openFile,
       effect: 'copy',
       cls: 'dd-tb-over',
-      onDrop: entries => { const id = b.dataset.l; launch(id); ddOpenWith(entries, id); },
+      onDrop: entries => ddOpenWith(entries, b.dataset.l),
     });
     // ═══ P3: HOVER PREVIEW — delay 400ms như Win11, thumbnail + title, click focus ═══
     b.addEventListener('mouseenter', () => {
@@ -2536,11 +2521,18 @@ function renderShell() {
 
   tbTray.innerHTML = `
     <button class="tb-ico" id="tbChevron" title="Show hidden icons" style="width:26px;font-size:11px">${fi('chevU', 12)}</button>
-    <div class="tray-block" title="${d.pcOnline ? 'Internet access' : 'No internet access'}">
+    <button type="button" class="tray-block" id="trayQuick" title="Quick settings · ${d.pcOnline ? 'Internet access' : 'No internet access'}">
       <span class="${d.pcOnline ? '' : 'net-bad'}">${fi(d.pcOnline ? 'ethernet' : 'nonet', 15)}</span>
       ${fi('volume', 15)}
-      ${fi('battery', 15)}</div>
-    <div id="trayClock">${clockTime()}<br>${clockDateStr()}</div>`;
+      <span class="tray-battery">${fi('battery', 15)}</span></button>
+    <button type="button" id="trayClock" aria-label="Calendar and notifications, ${escT(clockTime())}, ${escT(clockDateStr())}">
+      <span class="tray-time">${clockTime()}</span><span class="tray-date"><br><span>${clockDateStr()}</span></span></button>`;
+  tbCenter.scrollLeft = taskbarScroll;
+  if (taskbarFocus) {
+    const button = taskbarFocus.id ? taskbar.querySelector('#' + taskbarFocus.id)
+      : tbCenter.querySelector(`[data-l="${CSS.escape(taskbarFocus.dataset.l || '')}"]`);
+    button?.focus({ preventScroll: true });
+  }
   // Quick Settings flyout (click cụm mạng/loa) + Calendar flyout (click đồng hồ)
   // P3: chevron ^ = hidden icons flyout (tray overflow như Win11)
   tbTray.querySelector('#tbChevron').onclick = e => {
@@ -2565,17 +2557,24 @@ function renderShell() {
     toggleCalFlyout();
   };
 
-  {
-    const want = startOpen || searchOpen;
-    if (want) { startMenu.classList.remove('hidden'); requestAnimationFrame(() => startMenu.classList.add('sm-open')); }
-    else if (!startMenu.classList.contains('hidden')) {
-      startMenu.classList.remove('sm-open');
-      setTimeout(() => { if (!startOpen && !searchOpen) startMenu.classList.add('hidden'); }, 180);
-    }
+  if (!startOpen && !searchOpen) {
+    dismissStartSurface();
+    return;
   }
+  startMenu.inert = false;
+  startMenu.classList.remove('hidden');
+  requestAnimationFrame(() => { if (startOpen || searchOpen) startMenu.classList.add('sm-open'); });
   if (startOpen) renderStartMenu();
-  else if (searchOpen) renderSearch();
-  else powerFly.classList.add('hidden');
+  else renderSearch();
+}
+function dismissStartSurface() {
+  startOpen = false; searchOpen = false;
+  startMenu.inert = true;
+  startMenu.classList.remove('sm-open');
+  setTimeout(() => { if (startMenu.inert) startMenu.classList.add('hidden'); }, 180);
+  powerFly.classList.add('hidden');
+  document.getElementById('tbStart')?.setAttribute('aria-expanded', 'false');
+  document.getElementById('tbSearch')?.setAttribute('aria-expanded', 'false');
 }
 
 // ---------------- Search (actually searches apps + files + web) ----------------
@@ -2692,10 +2691,11 @@ addEventListener('pointerdown', e => {
   if (!hit('.clip-flyout')) closeClipHistory();
   if (!hit('.qs-flyout') && !hit('.tray-block')) closeQuickSettings();
   if (!hit('.snap-flyout') && !hit('[data-c="max"]')) hideSnapFlyout();
+  if (!hit('.snap-assist')) hideSnapAssist();
   // Start / Search: click ngoài menu VÀ ngoài nút mở → đóng
   if ((startOpen || searchOpen) &&
-      !hit('#startMenu') && !hit('#tbStart') && !hit('#tbSearch')) {
-    startOpen = false; searchOpen = false; renderShell();
+      !hit('#startMenu') && !hit('#powerFlyout') && !hit('#tbStart') && !hit('#tbSearch')) {
+    dismissStartSurface();
   }
   if (!hit('#powerFlyout') && !hit('#smPower'))
     powerFly.classList.add('hidden');
@@ -2706,14 +2706,15 @@ addEventListener('pointerdown', e => {
 // cửa sổ, không được rơi xuống app.js để "rời màn hình" — xem shell.escGuard bên dưới.
 shortcutRegister({
   id: 'popup.escClose', scope: 'popup', key: 'Escape',
-  when: () => startOpen || searchOpen || calFlyoutEl || qsEl || clipHistEl || taskViewEl ||
+  when: () => startOpen || searchOpen || calFlyoutEl || qsEl || clipHistEl || taskViewEl || live(snapAssistEl) ||
                !powerFly.classList.contains('hidden'),
   run: () => {
     if (taskViewEl) closeTaskView();          // ADR-34
+    if (live(snapAssistEl)) { hideSnapAssist(); if (focusedWinId) focusWin(focusedWinId); }
     if (startOpen || searchOpen) { startOpen = false; searchOpen = false; renderShell(); }
     if (calFlyoutEl) closeCalFlyout();
     if (qsEl) closeQuickSettings();
-    if (clipHistEl) closeClipHistory();
+    if (clipHistEl) closeClipHistory(true);
     if (!powerFly.classList.contains('hidden')) powerFly.classList.add('hidden');
   },
 });
@@ -3098,35 +3099,17 @@ function showTbPreview(anchor, idOrIds) {
   const id = ids[0];
   const holder = document.createElement('div');
   holder.className = 'tb-preview' + (ids.length > 1 ? ' multi' : '');
-  const oneThumb = (k) => {
-    const rec = windows.get(k);
-    const r = rec.el.getBoundingClientRect();
-    if (!rec.minimized && r.width > 0) {
-      const scale = Math.min(178 / r.width, 100 / r.height);
-      return `<div class="tbp-thumb" data-tbpw="${escT(k)}"><div class="tbp-clone" data-tbpclone="${escT(k)}"
-        style="position:absolute;left:0;top:0;width:${r.width}px;height:${r.height}px;
-        transform:scale(${scale});transform-origin:0 0;pointer-events:none;margin:0;box-shadow:none"></div></div>`;
-    }
-    return `<div class="tbp-thumb" data-tbpw="${escT(k)}"><div class="tbp-min">${appIcon(appOfWin(k), 30)}</div></div>`;
-  };
+  const oneThumb = k => `<div class="tbp-thumb" data-tbpw="${escT(k)}"></div>`;
   holder.innerHTML = ids.length === 1
-    ? `<div class="tbp-head">${appIcon(appOfWin(id), 14)}<span>${winTitleOf(id)}</span>
+    ? `<div class="tbp-head">${appIcon(appOfWin(id), 14)}<span>${esc(winTitleOf(id))}</span>
         <button class="tbp-x" data-tbpx="${escT(id)}" title="Close">${fi('close', 11)}</button></div>
        ${oneThumb(id)}`
     : ids.map(k => `<div class="tbp-item">
-        <div class="tbp-head">${appIcon(appOfWin(k), 14)}<span>${winTitleOf(k)}</span>
+        <div class="tbp-head">${appIcon(appOfWin(k), 14)}<span>${esc(winTitleOf(k))}</span>
           <button class="tbp-x" data-tbpx="${escT(k)}" title="Close">${fi('close', 11)}</button></div>
         ${oneThumb(k)}</div>`).join('');
   document.getElementById('screenEl').appendChild(holder);
-  // clone DOM THẬT của từng cửa sổ vào khung đã dựng (không dựng bằng chuỗi để giữ hành vi cũ)
-  holder.querySelectorAll('[data-tbpclone]').forEach(box => {
-    const rec = windows.get(box.dataset.tbpclone);
-    if (!rec) return;
-    const clone = rec.el.cloneNode(true);
-    clone.classList.remove('inactive');
-    clone.style.cssText = box.style.cssText;
-    box.replaceWith(clone);
-  });
+  holder.querySelectorAll('[data-tbpw]').forEach(t => fillWindowPreview(t, t.dataset.tbpw));
   // vị trí: giữa trên icon, kẹp bounds
   const sb = screenBounds();
   const ar = anchor.getBoundingClientRect();
@@ -3298,15 +3281,25 @@ const SNAP_LAYOUTS = [
    { x: 0, y: .5, w: .5, h: .5 }, { x: .5, y: .5, w: .5, h: .5 }],
 ];
 function workArea() {
-  const sb = document.getElementById('screenEl').getBoundingClientRect();
-  return { w: sb.width, h: sb.height - 48 };   // trừ taskbar
+  return { w: winArea.clientWidth, h: winArea.clientHeight };
+}
+function fitWindow(el) {
+  if (el.classList.contains('max')) return;
+  const area = workArea();
+  const clamp = (pos, size, available) =>
+    Math.min(Math.max(0, parseFloat(pos) || 0), Math.max(0, available - size)) + 'px';
+  el.style.left = clamp(el.style.left, el.offsetWidth, area.w);
+  el.style.top = clamp(el.style.top, el.offsetHeight, area.h);
 }
 function snapWindowTo(rec, zone, { assist = true } = {}) {
   const wa = workArea();
   const el = rec.el;
-  rec.maximized = false;
+  if (!rec._restoreBounds) {
+    const { left, top, width, height } = el.style;
+    rec._restoreBounds = { left, top, width, height };
+  }
+  if (rec.maximized) rec._setMax(false, false);
   rec._snapZone = { ...zone };     // nhớ vùng đang snap để Win+↑/↓ chia tiếp thành góc phần tư
-  el.classList.remove('max');
   el.style.left = (zone.x * wa.w) + 'px';
   el.style.top = (zone.y * wa.h) + 'px';
   el.style.width = (zone.w * wa.w) + 'px';
@@ -3317,7 +3310,7 @@ function snapWindowTo(rec, zone, { assist = true } = {}) {
   // PASS3: SNAP ASSIST — sau snap nửa màn, nửa kia hiện chooser (không áp cho snap GÓC)
   if (assist && zone.h === 1 && zone.w === 0.5) {
     const id = [...windows.entries()].find(([, w]) => w === rec)?.[0];
-    if (id) setTimeout(() => showSnapAssist(id, zone), 240);
+    if (id) showSnapAssist(id, zone);
   }
 }
 // P4: snap preview mờ khi kéo cửa sổ chạm mép
@@ -3431,6 +3424,7 @@ function wsSave(id) {
   const data = {
     left: el.style.left, top: el.style.top, width: el.style.width, height: el.style.height,
     maximized: !!rec.maximized,
+    snapZone: rec._snapZone || null, restoreBounds: rec._restoreBounds || null,
   };
   uiSet(wsKeyInstance(id), data);
   if (wsIsPrimary(id)) uiSet(wsKeyLegacy(id), data);   // downgrade-safe: key cũ luôn hiện hành
@@ -3449,6 +3443,15 @@ function wsApply(id, el, setMax) {
   if (saved.maximized && setMax) setMax(true);   // Windows: đóng khi max → mở lại max
   return true;
 }
+
+new ResizeObserver(() => {
+  if (!visible) return;
+  windows.forEach(rec => {
+    if (!rec.maximized && rec._snapZone) snapWindowTo(rec, rec._snapZone, { assist: false });
+    else fitWindow(rec.el);
+  });
+  renderShell();
+}).observe(winArea);
 
 // ============================================================
 // WINDOW MANAGER
@@ -3508,7 +3511,7 @@ function launch(id, opts) {
   const el = document.createElement('div');
   el.className = 'app-window' + (APPS[appId].dark ? ' dark' : '');
   // P10: khôi phục vị trí cửa sổ đã lưu; nếu chưa có thì cascade như Windows
-  const savedPos = wsGet(winId);   // ADR-26: đọc qua service (Phase 5: dual-key)
+  const savedPos = wantNew && !wsIsPrimary(winId) ? uiGet(wsKeyInstance(winId), null) : wsGet(winId);
   const scr = document.getElementById('screenEl').getBoundingClientRect();
   if (savedPos) {
     wsApply(winId, el, null);   // geometry; maximized áp sau khi setMax sẵn sàng (dưới)
@@ -3516,7 +3519,8 @@ function launch(id, opts) {
     // DEFAULT GEOMETRY riêng từng app (P2) — như Windows thật, cascade nhẹ
     const g = APPS[appId].geo || { w: 800, h: 540 };
     const n = windows.size;
-    const W = Math.min(g.w, scr.width - 40), H = Math.min(g.h, scr.height - 88);
+    const area = workArea();
+    const W = Math.min(g.w, area.w), H = Math.min(g.h, area.h);
     el.style.width = W + 'px'; el.style.height = H + 'px';
     el.style.left = Math.max(8, (scr.width - W) / 2 + n * 26) + 'px';
     el.style.top = Math.max(4, (scr.height - 48 - H) / 2 + n * 22) + 'px';
@@ -3545,6 +3549,7 @@ function launch(id, opts) {
   winDesk.set(winId, vdeskCur);   // ADR-34: cửa sổ mới thuộc desktop ĐANG xem (Windows)
   procSpawn(winId);               // ADR-25: process sinh tại cửa launch duy nhất
   winArea.appendChild(el);
+  fitWindow(el);
 
   el.querySelector('[data-c="x"]').onclick = e => {
     e.stopPropagation(); audio.click(); closeWin(id);          // ADR-3: lifecycle chung
@@ -3553,13 +3558,13 @@ function launch(id, opts) {
     e.stopPropagation(); audio.click(); minimizeWin(id);       // ADR-3: lifecycle chung
   };
   const maxBtn = el.querySelector('[data-c="max"]');
-  const setMax = on => {
+  const setMax = (on, animate = true) => {
     rec.maximized = on;
-    // Windows trượt khung cửa sổ khi phóng to/khôi phục — bật transition trong đúng lúc đổi
-    el.classList.add('sizing');
     clearTimeout(el.__sizeT);
-    el.__sizeT = setTimeout(() => el.classList.remove('sizing'), 240);
+    el.classList.toggle('sizing', animate);
+    if (animate) el.__sizeT = setTimeout(() => el.classList.remove('sizing'), 240);
     el.classList.toggle('max', on);
+    if (!on) fitWindow(el);
     maxBtn.innerHTML = on ? fi('restoreDown', 13) : fi('maximize', 13);
     maxBtn.title = on ? 'Restore Down' : 'Maximize';
   };
@@ -3568,7 +3573,9 @@ function launch(id, opts) {
   // (field phụ trên rec — không đổi identity model của ADR-3).
   rec._snapBtn = maxBtn; rec._setMax = setMax;
   // ADR-26: hydrate maximized (Windows: app đóng khi max → mở lại max)
+  rec._restoreBounds = savedPos?.restoreBounds || null;
   if (savedPos?.maximized) setMax(true);
+  else if (savedPos?.snapZone) snapWindowTo(rec, savedPos.snapZone, { assist: false });
   // ═══ SNAP LAYOUTS (P1) — hover nút maximize ~600ms → flyout chọn zone ═══
   maxBtn.addEventListener('mouseenter', () => {
     clearTimeout(snapTimer);
@@ -3586,39 +3593,42 @@ function launch(id, opts) {
   // ADR-31: pointerdown → focusWin đã hợp nhất WM focus + DOM focus (bug 4/18)
   el.setAttribute('tabindex', '-1');
   el.addEventListener('pointerdown', () => focusWin(id));
+  el.addEventListener('focusin', () => {
+    if (focusedWinId !== id && visible && !rec.minimized && !rec._closing && vdeskOnCur(id)) focusWin(id);
+  });
   // ADR-55: thả file lên CỬA SỔ app ⇒ mở bằng chính app đó (Windows). Chỉ nhận khi app
   // khai báo openFile trong registry ADR-9 — không ép app không mở được file.
-  ddRegisterTarget(el, {
-    // Explorer không khai báo openFile (nó DUYỆT chứ không mở) nhưng thả FOLDER lên cửa sổ
-    // Explorer phải điều hướng tới đó — đúng Windows. Nhận nếu app mở được file HOẶC là Explorer.
-    accept: () => !!APPS[id]?.openFile || id === 'files',
-    effect: 'copy',
+  if (APPS[appId].openFile) ddRegisterTarget(el, {
     cls: 'dd-win-over',
-    onDrop: entries => {
-      focusWin(id);
-      if (id === 'files') {                       // Explorer: folder → điều hướng; file → mở mặc định
-        const folder = entries.find(x => x.f.type === 'folder');
-        if (folder) { navTo(fsCanon(folder.dir) + '/' + folder.f.name); refreshFilesWin(); return; }
-        ddOpenWith(entries, null);
-        return;
-      }
-      ddOpenWith(entries, id);
-    },
+    onDrop: entries => ddOpenWith(entries, appId, id),
   });
 
   // drag by title bar (like real Windows) + P4: DRAG-TO-EDGE SNAP với preview
   const title = el.querySelector('.app-title');
   title.addEventListener('pointerdown', e => {
-    if (e.target.closest('.cap') || rec.maximized) return;
+    if (e.button !== 0 || e.target.closest('.cap')) return;
+    e.preventDefault();
     const screenR = document.getElementById('screenEl').getBoundingClientRect();
-    const r = el.getBoundingClientRect();
-    const offX = e.clientX - r.left, offY = e.clientY - r.top;
+    const area = winArea.getBoundingClientRect();
+    let r = el.getBoundingClientRect();
+    let offX = e.clientX - r.left, offY = e.clientY - r.top;
+    let dragging = false;
     let edgeZone = null;      // 'left' | 'right' | 'top' — vùng snap đang trỏ
     const move = ev => {
-      let L = ev.clientX - screenR.left - offX;
-      let T = ev.clientY - screenR.top - offY;
-      L = Math.max(-r.width * 0.6, Math.min(L, screenR.width - 40));
-      T = Math.max(0, Math.min(T, screenR.height - 80));
+      if (!dragging) {
+        if (Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 5) return;
+        dragging = true;
+        if (rec.maximized || rec._snapZone) {
+          const anchor = offX / r.width;
+          if (rec._restoreBounds) Object.assign(el.style, rec._restoreBounds);
+          rec._restoreBounds = rec._snapZone = null;
+          setMax(false, false);
+          r = el.getBoundingClientRect();
+          offX = r.width * anchor;
+        }
+      }
+      const L = Math.max(0, Math.min(ev.clientX - area.left - offX, area.width - r.width));
+      const T = Math.max(0, Math.min(ev.clientY - area.top - offY, area.height - r.height));
       el.style.left = L + 'px'; el.style.top = T + 'px';
       el.style.right = 'auto'; el.style.bottom = 'auto';
       el.style.width = r.width + 'px'; el.style.height = r.height + 'px';
@@ -3672,22 +3682,24 @@ function launch(id, opts) {
       });
     }
     h.addEventListener('pointerdown', e => {
-      if (rec.maximized) return;
+      if (e.button !== 0 || rec.maximized) return;
       e.stopPropagation(); e.preventDefault();
       focusWin(id);
       const r0 = el.getBoundingClientRect();
-      const screenR = document.getElementById('screenEl').getBoundingClientRect();
+      const screenR = winArea.getBoundingClientRect();
       const sx = e.clientX, sy = e.clientY;
       const move = ev => {
         const dx = ev.clientX - sx, dy = ev.clientY - sy;
         let L = r0.left - screenR.left, T = r0.top - screenR.top, W = r0.width, H = r0.height;
-        if (side.includes('e')) W = Math.max(280, r0.width + dx);
-        if (side.includes('s')) H = Math.max(200, r0.height + dy);
-        if (side.includes('w')) { const w2 = Math.max(280, r0.width - dx); L += r0.width - w2; W = w2; }
-        if (side.includes('n')) { const h2 = Math.max(200, r0.height - dy); T += r0.height - h2; H = h2; }
+        const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+        if (side.includes('e')) W = clamp(r0.width + dx, 280, screenR.width - L);
+        if (side.includes('s')) H = clamp(r0.height + dy, 200, screenR.height - T);
+        if (side.includes('w')) { const w2 = clamp(r0.width - dx, 280, L + W); L += W - w2; W = w2; }
+        if (side.includes('n')) { const h2 = clamp(r0.height - dy, 200, T + H); T += H - h2; H = h2; }
         el.style.left = L + 'px'; el.style.top = Math.max(0, T) + 'px';
         el.style.width = W + 'px'; el.style.height = H + 'px';
         el.style.right = 'auto'; el.style.bottom = 'auto';
+        rec._snapZone = rec._restoreBounds = null;
       };
       const up = () => {
         removeEventListener('pointermove', move); removeEventListener('pointerup', up);
@@ -3737,6 +3749,7 @@ function restoreWin(id) {
   // AUDIT-FIX (bug A): huỷ minimize ĐANG BAY trước khi khôi phục — nếu không,
   // timer cũ nổ sau đó và ẩn lại cửa sổ vừa mở.
   const wasPending = !!rec._minT;
+  const wasMinimized = rec.minimized;
   if (wasPending) { clearTimeout(rec._minT); rec._minT = null; rec.el.classList.remove('minimizing'); }
   // ADR-34: Windows — mở lại app đang nằm ở desktop khác thì CHUYỂN sang desktop đó
   if (windows.has(id) && !vdeskOnCur(id)) vdeskSwitch(vdeskOf(id));
@@ -3747,7 +3760,9 @@ function restoreWin(id) {
     clearTimeout(rec._openT);
     rec._openT = setTimeout(() => { rec._openT = null; rec.el.classList.remove('opening'); }, 240);
   }
+  fitWindow(rec.el);
   focusWin(id);
+  if (wasMinimized) refreshRunningApp(id, rec);
   renderShell();
 }
 function closeWin(id) {
@@ -3759,6 +3774,7 @@ function closeWin(id) {
   // XOÁ → click mở lại của user bị NUỐT (đo được: wins=[] sau khi bấm mở).
   // Đánh dấu _closing để launch() biết phải dựng cửa sổ mới.
   rec._closing = true;
+  recoverEditorDrafts(id);
   clearTimeout(rec._minT); rec._minT = null;
   rec.el.classList.add('closing');
   rec._closeT = setTimeout(() => {
@@ -3820,9 +3836,40 @@ function focusWin(id) {
 // (Alt+Tab, Task View, snap assist, taskbar preview) index thẳng `APPS[<winId>]` — với
 // winId 'notepad#2' sẽ là `undefined.name` ⇒ TypeError giữa render (đúng lớp lỗi đã từng
 // làm trắng taskbar ở fault-injection desktop.js:2994). Đi qua appOfWin ⇒ luôn an toàn.
+function fillWindowPreview(host, id) {
+  const rec = windows.get(id);
+  if (!rec) return;
+  const windowEl = rec.el;
+  const { width, height } = windowEl.getBoundingClientRect();
+  if (rec.minimized || !width || !height) {
+    host.innerHTML = `<div class="tbp-min">${appIcon(rec.appId, 30)}</div>`;
+    return;
+  }
+  const clone = windowEl.cloneNode(true);
+  clone.inert = true;
+  clone.classList.remove('inactive', 'max', 'sizing', 'opening', 'closing', 'minimizing', 'snapping');
+  clone.classList.add('window-preview');
+  const scale = Math.min(host.clientWidth / width, host.clientHeight / height);
+  clone.style.cssText = `left:${(host.clientWidth - width * scale) / 2}px;top:${(host.clientHeight - height * scale) / 2}px;
+    width:${width}px;height:${height}px;right:auto;bottom:auto;transform:scale(${scale});transform-origin:0 0;`;
+  const canvases = windowEl.querySelectorAll('canvas');
+  clone.querySelectorAll('canvas').forEach((canvas, i) => {
+    const source = canvases[i];
+    if (source.width && source.height) canvas.getContext('2d')?.drawImage(source, 0, 0);
+  });
+  host.appendChild(clone);
+}
 function winTitleOf(winId) {
   const app = appOfWin(winId);
-  return (APPS[app] && APPS[app].name) || String(winId);
+  const state = windows.get(winId)?.state;
+  const name = APPS[app]?.name || String(winId);
+  let documentName;
+  if (app === 'notepad') documentName = state?.notepad?.file?.name || 'Untitled';
+  if (app === 'code' && state?.ide?.open) documentName = idePathName(state.ide.open);
+  if (app === 'files') documentName = expTabLabel(filesStateOf(winId).dir);
+  if (app === 'photos') documentName = state?.photos?.cur?.name;
+  if (app === 'paint') documentName = ptDocFile?.name;
+  return documentName ? documentName + ' · ' + name : name;
 }
 // ═══════════════ ADR-61: SESSION RESTORE OWNERSHIP ═══════════════
 // Hot-exit của từng app (ADR-14 `npSession`, ADR-13 `termTabs2`, ADR-8 `ideState`, ADR-16
@@ -3889,24 +3936,6 @@ function renderAppBody(idOrWin, body) {
 
 
 
-// ═══ UNIVERSAL LIGHT-DISMISS (Win11): click ngoài → mọi popup tự đóng ═══
-addEventListener('pointerdown', e => {
-  // guard: target có thể là document/window (không phải Element) → không có .closest
-  const t = e.target instanceof Element ? e.target : null;
-  const hit = sel => t ? t.closest(sel) : null;
-  if (!hit('.w11ctx')) closeCtxMenu();
-  if (!hit('.cal-flyout') && !hit('#trayClock')) closeCalFlyout();
-  if (!hit('.clip-flyout')) closeClipHistory();
-  if (!hit('.qs-flyout') && !hit('.tray-block')) closeQuickSettings();
-  if (!hit('.snap-flyout') && !hit('[data-c="max"]')) hideSnapFlyout();
-  // Start / Search: click ngoài menu VÀ ngoài nút mở → đóng
-  if ((startOpen || searchOpen) &&
-      !hit('#startMenu') && !hit('#tbStart') && !hit('#tbSearch')) {
-    startOpen = false; searchOpen = false; renderShell();
-  }
-  if (!hit('#powerFlyout') && !hit('#smPower'))
-    powerFly.classList.add('hidden');
-}, true);
 // WINDOWS: Esc đóng Start/Search/flyout (bổ sung cho light-dismiss pointerdown).
 // ADR-31: qua registry scope 'popup'. Menu/dialog tự xử lý Esc riêng (scope cao hơn
 // nên đã chặn trước khi tới đây). Bug 12: Esc khi có CỬA SỔ đang focus phải thuộc về
@@ -3966,9 +3995,11 @@ function buildMenu(x, y, items, depth, parentRow, focusFirst) {
          ${it.submenu ? `<span class="ctx-sub">${fi('chevR', 11)}</span>`
            : it.shortcut ? `<span class="ctx-key">${it.shortcut}</span>` : ''}
        </div>`).join('');
-  document.body.appendChild(m);
+  overlay.appendChild(m);
   // ═══ MONITOR BOUNDS — menu không bao giờ rời màn hình ảo ═══
   const sb = screenBounds();
+  m.style.maxHeight = (sb.height - 16) + 'px';
+  m.style.maxWidth = (sb.width - 16) + 'px';
   const r = m.getBoundingClientRect();
   let L = x, T = y;
   if (L + r.width > sb.right - 8) {
@@ -4131,7 +4162,7 @@ function fileAssoc(name) {
   };
 }
 // mở file bằng app — LAUNCHER duy nhất là registry openFile (ADR-9)
-function openWithApp(app, f, dir) { APPS[app]?.openFile?.(f, dir); }
+function openWithApp(app, f, dir, winId) { APPS[app]?.openFile?.(f, dir, winId); }
 // ═══════════════ ADR-55: SHELL DRAG & DROP SERVICE ═══════════════
 // Trước ADR-55: payload 'application/x-fs-drag' CHỈ Explorer/Desktop hiểu ⇒ kéo file thả
 // vào cửa sổ app hay nút taskbar KHÔNG làm gì. Đây là hạ tầng dùng chung: một service
@@ -4172,17 +4203,18 @@ async function hostImportFiles(fileList, destDir = 'Desktop') {
   if (!files.length || !fsWritable(destDir)) return [];
   const entries = [];
   for (const f of files) entries.push(await hostReadFile(f));
-  const saved = [];
-  store.set(st => withDir(st, destDir, ch => {
-    for (const en of entries) {
-      let nm = en.name, i = 2;
-      const dot = nm.lastIndexOf('.');
-      const base = dot > 0 ? nm.slice(0, dot) : nm, ext = dot > 0 ? nm.slice(dot) : '';
-      while (ch.some(x => x.name === nm)) nm = `${base} (${i++})${ext}`;
-      ch.push({ ...en, name: nm });
-      saved.push(nm);
-    }
-  }));
+  const reserved = [...fsList(store.get().fs, destDir)];
+  const filesToSave = entries.map(entry => {
+    const named = { ...entry, name: availableFileName(reserved, entry.name) };
+    reserved.push(named);
+    return named;
+  });
+  const result = saveNewEntries(destDir, filesToSave);
+  if (!result.saved) {
+    reportFileWriteFailure(result, 'The files could not be imported. Your original files are still on this device.');
+    return [];
+  }
+  const saved = filesToSave.map(file => file.name);
   phBitmapCache.clear();
   refreshFilesWin(); renderShell();
   store.set(st => {
@@ -4196,27 +4228,27 @@ function ddHasFiles(e) { return [...(e.dataTransfer?.types || [])].includes(DD_M
 function ddPayload(e) {
   try { return JSON.parse(e.dataTransfer.getData(DD_MIME) || 'null'); } catch { return null; }
 }
-// {names,fromDir} → [{f, dir}] các entry còn tồn tại thật trong fs
 function ddEntries(data) {
-  if (!data || !Array.isArray(data.names)) return [];
-  const list = fsList(store.get().fs, data.fromDir) || [];
-  return data.names
-    .map(nm => list.find(x => x.name === nm))
-    .filter(Boolean)
-    .map(f => ({ f, dir: data.fromDir }));
-}
-// mở danh sách entry bằng app chỉ định (hoặc app mặc định theo ADR-21 nếu appId rỗng)
-function ddOpenWith(entries, appId) {
-  let opened = 0;
-  for (const { f, dir } of entries) {
-    if (f.type === 'folder') {                       // folder → Explorer điều hướng
-      navTo(fsCanon(dir) + '/' + f.name); launch('files'); opened++; continue;
-    }
-    const target = appId || resolveFileApp(f.name);  // ADR-21 resolver, không tự đoán
-    if (target && APPS[target]?.openFile) { openWithApp(target, f, dir); opened++; }
-    else { openEntry(f, dir); opened++; }            // fallback: đường mở chuẩn của shell
+  if (!Array.isArray(data?.items)) return [];
+  const entries = [];
+  for (const item of data.items) {
+    if (typeof item?.dir !== 'string' || typeof item.key !== 'string') continue;
+    const dir = fsCanon(item.dir);
+    const f = fsList(store.get().fs, dir).find(x => (dir === 'Trash' ? x.rbId : x.name) === item.key);
+    if (f) entries.push({ f, dir });
   }
-  return opened;
+  return entries;
+}
+function ddOpenWith(entries, appId, winId) {
+  const app = APPS[appId];
+  const supported = entries.filter(({ f, dir }) =>
+    dir !== 'Trash' && f.type !== 'folder' && app.openWithTest(f.name));
+  const opened = appId === 'notepad' || appId === 'code' ? supported : supported.slice(0, 1);
+  if (winId && opened.length) focusWin(winId);
+  for (const { f, dir } of opened) openWithApp(appId, f, dir, winId);
+  if (!opened.length) showToast({ title: app.name, body: "Can't open these items." });
+  else if (opened.length < entries.length)
+    showToast({ title: app.name, body: `Opened ${opened.length} of ${entries.length} items.` });
 }
 // đăng ký MỘT drop-target. accept(e)->bool quyết định có nhận không; onDrop(entries,e).
 function ddRegisterTarget(el, { accept = () => true, effect = 'copy', onDrop, cls = 'dd-over' } = {}) {
@@ -4224,7 +4256,7 @@ function ddRegisterTarget(el, { accept = () => true, effect = 'copy', onDrop, cl
   el.addEventListener('dragover', e => {
     if (!ddHasFiles(e) || !accept(e)) return;
     e.preventDefault(); e.stopPropagation();
-    e.dataTransfer.dropEffect = effect;
+    e.dataTransfer.dropEffect = typeof effect === 'function' ? effect(e) : effect;
     el.classList.add(cls);
   });
   el.addEventListener('dragleave', e => { if (!el.contains(e.relatedTarget)) el.classList.remove(cls); });
@@ -4234,6 +4266,15 @@ function ddRegisterTarget(el, { accept = () => true, effect = 'copy', onDrop, cl
     el.classList.remove(cls);
     const entries = ddEntries(ddPayload(e));
     if (entries.length) onDrop?.(entries, e);
+  });
+}
+
+function explorerDropTarget(el, dir) {
+  if (dir !== 'Trash' && !fsWritable(dir)) return;
+  ddRegisterTarget(el, {
+    cls: 'drop-target',
+    effect: e => e.ctrlKey && dir !== 'Trash' ? 'copy' : 'move',
+    onDrop: (entries, e) => fsDropMove(entries, dir, e.ctrlKey),
   });
 }
 
@@ -4550,11 +4591,7 @@ function execSearchResult(r) {
     if (f) openEntry(f, r.dir);
     else renderShell();
   } else if (r.kind === 'web') {
-    edgePage = 'google.com/search?q=' + encodeURIComponent(searchQ);
-    edgeURL = 'https://www.google.com/search?q=' + encodeURIComponent(searchQ);
-    launch('edge');
-    const w = windows.get(winOfApp('edge'));
-    if (w) renderAppBody('edge', w.el.querySelector('.app-body'));
+    edgeOpenPage('google.com/search?q=' + encodeURIComponent(searchQ));
   }
 }
 function renderSearch() {
@@ -4574,34 +4611,35 @@ function renderSearch() {
     html += `<button class="sm-recitem srch-item ${i === searchSelIdx ? 'srch-sel' : ''}" style="width:100%" data-ri="${i}">
       ${r.ico}<span>${esc(r.label)}<small>${esc(r.sub)}</small></span></button>`;
   });
-  startMenu.innerHTML = `
-    <div style="display:flex;gap:8px;align-items:center;background:#1e2126;border:1px solid #4cc2ff;
-      border-radius:18px;padding:8px 16px">
-      <span style="color:#8fa0b3">${fi('search', 15)}</span>
-      <input id="realSearch" placeholder="Type here to search" value="${esc(searchQ)}"
-        style="flex:1;background:transparent;border:0;outline:0;color:#eef2f7;font-size:13px">
+  const existingInput = startMenu.querySelector('#realSearch');
+  if (!existingInput) startMenu.innerHTML = `
+    <div class="sm-search-field">
+      ${fi('search', 15)}
+      <input id="realSearch" aria-label="Search apps, settings, and files" placeholder="Type here to search">
     </div>
-    <div style="max-height:320px;overflow:auto" id="srchList">
-      ${html || (q ? `<p style="color:#98a3b3;font-size:12px;padding:12px 8px">No results found for '${esc(searchQ.trim())}'</p>`
-        : '<p style="color:#98a3b3;font-size:12px;padding:12px 8px">Gõ để tìm apps, files, folders, settings…</p>')}
-    </div>`;
+    <div style="max-height:320px;overflow:auto" id="srchList"></div>`;
+  startMenu.querySelector('#srchList').innerHTML = html || (q
+    ? `<p class="sm-empty">No results found for '${esc(searchQ.trim())}'</p>`
+    : '<p class="sm-empty">Search apps, settings, and files.</p>');
   const inp = startMenu.querySelector('#realSearch');
-  // ADR-31: focus ĐỒNG BỘ — setTimeout 20ms đua với re-render mỗi lần gõ khiến
-  // ký tự bị rơi (đo được: gõ "note" chỉ nhận "n").
-  inp.focus(); inp.setSelectionRange(searchQ.length, searchQ.length);
+  if (inp.value !== searchQ) inp.value = searchQ;
+  if (!existingInput || !startMenu.contains(document.activeElement)) inp.focus({ preventScroll: true });
   inp.onkeydown = e => {
     e.stopPropagation();
+    if (e.isComposing) return;
     // ↑↓ NAVIGATION + Enter mở + Esc đóng (P1)
-    if (e.key === 'ArrowDown') { e.preventDefault(); searchSelIdx = Math.min(results.length - 1, searchSelIdx + 1); paintSel(); return; }
+    if (e.key === 'ArrowDown') { e.preventDefault(); searchSelIdx = Math.max(0, Math.min(results.length - 1, searchSelIdx + 1)); paintSel(); return; }
     if (e.key === 'ArrowUp') { e.preventDefault(); searchSelIdx = Math.max(0, searchSelIdx - 1); paintSel(); return; }
     if (e.key === 'Enter') { e.preventDefault(); if (results[searchSelIdx]) execSearchResult(results[searchSelIdx]); if (results[searchSelIdx]?.kind !== 'recentsearch') renderShell(); return; }
-    if (e.key === 'Escape') { e.preventDefault(); searchOpen = false; renderShell(); return; }
+    if (e.key === 'Escape') { e.preventDefault(); dismissStartSurface(); document.getElementById('tbSearch').focus(); return; }
   };
   const paintSel = () => {
     startMenu.querySelectorAll('.srch-item').forEach((x, i) => x.classList.toggle('srch-sel', i === searchSelIdx));
     startMenu.querySelector('.srch-sel')?.scrollIntoView({ block: 'nearest' });
   };
-  inp.oninput = () => { searchQ = inp.value; searchSelIdx = 0; renderSearch(); };
+  const updateSearch = () => { searchQ = inp.value; searchSelIdx = 0; renderSearch(); };
+  inp.oninput = e => { if (!e.isComposing) updateSearch(); };
+  inp.oncompositionend = updateSearch;
   startMenu.querySelectorAll('.srch-item').forEach(b => b.onclick = () => {
     const r = results[+b.dataset.ri];
     execSearchResult(r);
@@ -4641,22 +4679,31 @@ function powerSleep() {
   if (store.get().pc.power !== 'ON' || store.get().pc.sleeping) return false;
   startOpen = false; searchOpen = false; renderShell();
   powerSet({ sleeping: true });                    // screen → DARK qua derive (3D room đồng bộ)
-  const veil = document.createElement('div');
+  const veil = document.createElement('button');
+  veil.type = 'button';
   veil.className = 'sleep-veil';
+  veil.textContent = 'Wake PC';
   document.getElementById('screenEl').appendChild(veil);
   requestAnimationFrame(() => veil.classList.add('on'));
   sleepVeilEl = veil;
-  const wake = e => { e.stopPropagation(); powerWake(); };
-  setTimeout(() => {
-    veil.addEventListener('pointerdown', wake);
-    addEventListener('keydown', wake, { capture: true, once: true });
-  }, 600);
+  veil.onclick = powerWake;
+  veil.focus({ preventScroll: true });
   return true;
 }
 function powerWake() {
   if (!store.get().pc.sleeping) return false;
   powerSet({ sleeping: false });
-  if (sleepVeilEl) { const v = sleepVeilEl; sleepVeilEl = null; v.classList.remove('on'); setTimeout(() => v.remove(), 400); }
+  if (sleepVeilEl) {
+    const veil = sleepVeilEl;
+    sleepVeilEl = null;
+    veil.inert = true;
+    veil.classList.remove('on');
+    setTimeout(() => veil.remove(), 400);
+  }
+  if (visible) {
+    document.getElementById('tbStart')?.focus({ preventScroll: true });
+    focusTopWindow();
+  }
   return true;
 }
 function powerShutdown() {                          // MỘT timeline
@@ -4666,6 +4713,7 @@ function powerShutdown() {                          // MỘT timeline
 function powerRestart() {
   powerSet({ sleeping: false, power: 'SHUTTING_DOWN' });
   setTimeout(() => {
+    if (store.get().pc.power !== 'SHUTTING_DOWN') return;
     powerSet({ power: 'BOOTING' });
     setTimeout(() => { if (store.get().pc.power === 'BOOTING') { powerSet({ power: 'ON' }); audio.bootBeep(); } }, 2300);
   }, 1500);
@@ -5084,11 +5132,13 @@ function prtPrint(job, setupIn) {
   const dir = job.dir && fsWritable(job.dir) ? job.dir : 'Documents';
   const base = String(job.title || 'Document').replace(/\.[^.]+$/, '') || 'Document';
   const content = prtRender(job, setup, pages);
-  let made = '';
-  store.set(st => withDir(st, dir, ch => {
-    made = zipUniqueName(ch, base, ext);            // dùng chung bộ đặt tên "(2)" của ADR-35
-    ch.push({ name: made, type: 'file', content, mtime: clockNow() });
-  }));
+  const made = zipUniqueName(fsList(store.get().fs, dir), base, ext);
+  const result = saveNewEntries(dir, [{ name: made, type: 'file', content, mtime: clockNow() }]);
+  if (!result.saved) {
+    entry.status = 'failed';
+    reportFileWriteFailure(result, 'The print file could not be saved. The original document is still open.');
+    return null;
+  }
   entry.status = 'done'; entry.file = made; entry.dir = dir;
   if (made) {
     pushUndo({ type: 'new', dir, name: made });     // ADR-32: bản in là file mới ⇒ undo được
@@ -5273,7 +5323,7 @@ function zipExtractInto(entries, destDir) {
           if (!hit) ch.push({ name: fname, type: 'folder', children: [], mtime: clockNow() });
         } else if (hit) {
           conflicts.push(e.path);                       // đã tồn tại → ghi đè (Windows hỏi, xem dialog)
-          hit.content = e.content; hit.mtime = clockNow();
+          fsWriteContent(hit, e.content, clockNow());
         } else {
           ch.push({ name: fname, type: 'file', content: e.content, mtime: clockNow() });
         }
@@ -5379,106 +5429,99 @@ function newEntry(dir, type) {
   if (made) pushUndo({ type: 'new', dir, name: made });   // ADR-7: Undo phủ New
   refreshFilesWin();
 }
-function pasteClipboard(dir) {
-  if (!clipboard || !clipboard.files?.length) return;
-  if (!fsWritable(dir)) return;                    // ADR-2 writable-gate
-  // ADR-20: Cut từ Recycle Bin + Paste = restore tới đích (Windows cut-restore)
-  if (clipboard.cut && clipboard.fromDir === 'Trash') {
-    const ids = clipboard.files.map(f => f.rbId).filter(Boolean);
-    clipboard = null;
-    rbRestore(ids, dir);
+async function pasteClipboard(dir) {
+  const current = clipboard;
+  if (!current?.files.length || !fsWritable(dir)) return;
+  if (current.cut && current.fromDir === 'Trash') {
+    if (await rbRestore(current.files.map(f => f.rbId).filter(Boolean), dir) && clipboard === current) {
+      clipboard = null;
+      refreshFilesWin();
+    }
     return;
   }
-  audio.click();
-  const pasted = [];                               // ADR-7: tên thật đã paste (cho Undo)
-  const wasCut = clipboard.cut, fromDir0 = clipboard.fromDir,
-    srcNames = clipboard.files.map(f => f.name);
-  store.set(st => {
-    for (const file of clipboard.files) {
-      withDir(st, dir, ch => {
-        let name = file.name;
-        if (ch.some(x => x.name === name) && !clipboard.cut) {
-          const dot = name.lastIndexOf('.');
-          let cand = dot > 0 ? name.slice(0, dot) + ' - Copy' + name.slice(dot) : name + ' - Copy';
-          let i = 2;
-          while (ch.some(x => x.name === cand)) {
-            cand = dot > 0 ? `${name.slice(0, dot)} - Copy (${i})${name.slice(dot)}` : `${name} - Copy (${i})`;
-            i++;
-          }
-          name = cand;
-        }
-        const cp = { ...structuredClone(file), name, mtime: Date.now() };
-        delete cp.__dir;                       // ADR-7: metadata search không vào cây fs
-        ch.push(cp);
-        pasted.push(name);
-      });
-      if (clipboard.cut)
-        withDir(st, file.__dir || clipboard.fromDir, ch => {
-          const i = ch.findIndex(x => x.name === file.name);
-          if (i >= 0) ch.splice(i, 1);
-        });
-    }
-  });
-  if (wasCut) { pushUndo({ type: 'move', names: srcNames, fromDir: fromDir0, toDir: dir }); clipboard = null; }  // cut = một lần (Windows)
-  else pushUndo({ type: 'paste', dir, names: pasted });   // ADR-7: Undo Copy
+  const entries = current.files.map((file, i) => ({
+    f: current.cut ? current.sources[i] : file,
+    dir: file.__dir || current.fromDir,
+  })).filter(({ f, dir }) => f && (!current.cut || fsList(store.get().fs, dir).includes(f)));
+  if (!entries.length) {
+    showToast({ title: 'File Explorer', body: 'The original items are no longer available.' });
+    return;
+  }
+  const records = await transferEntries(entries, dir, !current.cut);
+  if (current.cut && clipboard === current && records.length) {
+    const moved = new Set(records.map(record => record.file));
+    const remaining = current.files.map((file, i) => ({ file, source: current.sources[i] }))
+      .filter(({ source }) => !moved.has(source));
+    clipboard = remaining.length ? { ...current, files: remaining.map(x => x.file), sources: remaining.map(x => x.source) } : null;
+    refreshFilesWin(); renderShell();
+  }
 }
 function refreshFilesWin() {
   const w = windows.get(winOfApp('files'));
   if (w && !w.minimized) renderAppBody('files', w.el.querySelector('.app-body'));
 }
-// ═══ P2: move/copy qua drag-drop — mutate cây fs thật, chống thả vào chính mình ═══
-// PASS3: COLLISION → dialog "Replace or keep both" như Windows thật (async)
-async function fsDropMove({ names, fromDir }, toDir, copy) {
-  if (fromDir === toDir) return;
-  // ADR-20: kéo từ bin ra = restore tới đích (names = rbIds); kéo vào bin = recycle
-  if (fromDir === 'Trash') { rbRestore(names, toDir); return; }
-  if (fsCanon(toDir) === 'Trash') { rbDelete(names.map(n => ({ name: n, dir: fromDir }))); return; }
-  for (const n of names) if ((toDir + '/').startsWith(fromDir + '/' + n + '/')) return;
-  // kiểm tra trùng tên TRƯỚC — nếu có → hỏi 1 lần cho cả batch (Windows behavior)
+async function transferEntries(entries, toDir, copy) {
+  toDir = fsCanon(toDir);
+  if (!fsWritable(toDir)) return [];
+  if (entries.some(({ f, dir }) => {
+    const path = fsCanon(dir) + '/' + f.name;
+    return f.type === 'folder' && (toDir === path || toDir.startsWith(path + '/'));
+  })) {
+    showToast({ title: 'File Explorer', body: 'Choose a destination outside the folder being transferred.' });
+    return [];
+  }
+  entries = entries.filter(({ dir }) => copy || fsCanon(dir) !== toDir);
+  if (!entries.length) return [];
   const dstList = fsList(store.get().fs, toDir);
-  const collisions = names.filter(n => dstList.some(x => x.name === n));
+  const conflicts = new Map();
+  let foldersCollide = false;
+  for (const { f, dir } of entries) {
+    if (copy && fsCanon(dir) === toDir) continue;
+    const existing = dstList.find(item => item.name === f.name);
+    if (existing) {
+      conflicts.set(f.name, { file: existing, mtime: existing.mtime });
+      foldersCollide ||= f.type === 'folder' || existing.type === 'folder';
+    }
+  }
+  const collisions = [...conflicts.keys()];
   let mode = 'keepboth';
   if (collisions.length) {
     mode = await w11Dialog({
       title: `${collisions.length === 1 ? '1 item' : collisions.length + ' items'} with the same name`,
       icon: 'copy',
       body: `The destination already has ${collisions.length === 1
-          ? `a file named "<b>${esc(collisions[0])}</b>"` : `<b>${collisions.length}</b> files with the same names`}.
-        <div class="conflict-opt" data-pick="replace">${fi('refresh', 15)} <b>Replace the file${collisions.length > 1 ? 's' : ''} in the destination</b></div>
-        <div class="conflict-opt" data-pick="skip">${fi('close', 15)} <b>Skip ${collisions.length > 1 ? 'these files' : 'this file'}</b></div>
-        <div class="conflict-opt" data-pick="keepboth">${fi('copy', 15)} <b>Let me keep both</b></div>`,
+          ? `an item named "<b>${esc(collisions[0])}</b>"` : `<b>${collisions.length}</b> items with the same names`}.
+        ${foldersCollide ? '' : `<button class="conflict-opt" data-pick="replace">${fi('refresh', 15)} <b>Replace the file${collisions.length > 1 ? 's' : ''} in the destination</b></button>`}
+        <button class="conflict-opt" data-pick="skip">${fi('close', 15)} <b>Skip matching items</b></button>
+        <button class="conflict-opt" data-pick="keepboth">${fi('copy', 15)} <b>Let me keep both</b></button>`,
       buttons: [{ label: 'Cancel', value: 'cancel' }],
     });
-    if (mode === undefined || mode === 'cancel') return;
+    if (!mode || mode === 'cancel') return [];
   }
+  const result = saveTransfer(entries, toDir, { copy, mode, conflicts });
+  if (!result.saved) {
+    reportFileWriteFailure(result, 'The transfer was not saved. Your files are still in their original locations.');
+    return [];
+  }
+  const { records } = result;
+  if (!records.length) return records;
   audio.click();
-  store.set(st => {
-    const src = fsResolve(st.fs, fromDir), dst = fsResolve(st.fs, toDir);
-    if (!src || !dst) return;
-    for (const n of names) {
-      const i = src.children.findIndex(x => x.name === n);
-      if (i < 0) continue;
-      const collides = dst.children.some(x => x.name === n);
-      if (collides && mode === 'skip') continue;
-      const item = copy ? structuredClone(src.children[i]) : src.children.splice(i, 1)[0];
-      let name = item.name;
-      if (collides && mode === 'replace') {
-        const j = dst.children.findIndex(x => x.name === n);
-        dst.children.splice(j, 1);          // ghi đè: xóa bản đích
-      } else if (collides) {                 // keepboth → " - Copy (n)"
-        const dot = name.lastIndexOf('.');
-        let cand = dot > 0 ? name.slice(0, dot) + ' - Copy' + name.slice(dot) : name + ' - Copy';
-        let k = 2;
-        while (dst.children.some(x => x.name === cand))
-          cand = dot > 0 ? `${name.slice(0, dot)} - Copy (${k})${name.slice(dot)}` : `${name} - Copy (${k})`, k++;
-        name = cand;
-      }
-      dst.children.push({ ...item, name, mtime: Date.now() });
-    }
-  });
-  if (!copy) pushUndo({ type: 'move', names, fromDir, toDir });
-  filesSelSet = new Set(); filesSel = null;
+  pushUndo({ type: 'transfer', label: copy ? 'Copy' : 'Move', records });
+  if (filesDir === toDir) {
+    filesSelSet = new Set(records.map(record => record.name));
+    filesSel = records.at(-1).name;
+  }
   refreshFilesWin(); renderShell();
+  return records;
+}
+
+function fsDropMove(entries, toDir, copy) {
+  if (entries[0]?.dir === 'Trash') {
+    if (toDir !== 'Trash') return rbRestore(entries.map(({ f }) => f.rbId), toDir);
+    return;
+  }
+  if (fsCanon(toDir) === 'Trash') return rbDelete(entries.map(({ f, dir }) => ({ name: f.name, dir })));
+  return transferEntries(entries, toDir, copy);
 }
 
 function fileMTime(f) { return f.mtime || CLOCK_EPOCH_FALLBACK; }   // ADR-30
@@ -5597,15 +5640,13 @@ function groupedItems(items, mode) {
 // Ảnh chụp đi vào Clipboard (ADR-19) + lưu file PNG THẬT vào Pictures/Screenshots
 // + báo qua store.notifications (producer duy nhất của ADR-18).
 //
-// Nguồn ảnh: DOM của màn hình ảo được vẽ lại bằng canvas (SVG foreignObject không dùng được
-// vì ảnh/CSS ngoại lai làm bẩn canvas). Ta render một "ảnh chụp trung thực có kiểm chứng":
-// nền wallpaper + hình chữ nhật của từng cửa sổ + tiêu đề — đủ để nhận ra nội dung và
-// KHÔNG bịa dữ liệu. Kích thước = đúng vùng người dùng chọn.
 const SNIP_DIR = 'Pictures/Screenshots';   // Windows lưu ảnh chụp màn hình vào đây
 let snipOverlayEl = null;
+let snipCapturing = false;
+let snipDelayTimer;
 function snipIsOpen() { return !!snipOverlayEl; }
-// vẽ khung cảnh màn hình ảo vào canvas theo vùng (sx,sy,sw,sh) tính theo toạ độ screenEl
-function snipRender(sx, sy, sw, sh) {
+// Keep a layout preview available if DOM rasterization fails.
+function snipLayoutPreview(sx, sy, sw, sh) {
   const scr = document.getElementById('screenEl');
   const sb = scr.getBoundingClientRect();
   const cv = document.createElement('canvas');
@@ -5639,6 +5680,36 @@ function snipRender(sx, sy, sw, sh) {
   if (tb) put(tb.getBoundingClientRect(), 'rgba(243,246,250,.94)', 'rgba(0,0,0,.10)', '');
   return cv;
 }
+async function snipCapture(how, rect) {
+  if (snipCapturing || !visible) return;
+  snipCapturing = true;
+  const screen = document.getElementById('screenEl');
+  const bounds = screen.getBoundingClientRect();
+  const target = rect || bounds;
+  const left = Math.round(Math.max(0, target.left - bounds.left));
+  const top = Math.round(Math.max(0, target.top - bounds.top));
+  const width = Math.round(Math.min(bounds.right, target.right) - bounds.left) - left;
+  const height = Math.round(Math.min(bounds.bottom, target.bottom) - bounds.top) - top;
+  try {
+    if (width < 4 || height < 4) return;
+    const snipWindow = windows.get(winOfApp('snip'))?.el;
+    const { toCanvas } = await import('https://cdn.jsdelivr.net/npm/html-to-image@1.11.13/+esm');
+    const source = await toCanvas(screen, {
+      pixelRatio: 1,
+      skipFonts: true,
+      filter: node => node !== snipWindow && !node.matches?.('iframe, .snip-overlay, .w11toast'),
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    canvas.getContext('2d').drawImage(source, left, top, width, height, 0, 0, width, height);
+    if (visible && !snipCommit(canvas, how)) throw new Error('Snip image could not be encoded');
+  } catch {
+    if (visible) snipCommit(snipLayoutPreview(left, top, width, height), how + ' · Layout preview');
+  } finally {
+    snipCapturing = false;
+  }
+}
 // cửa GHI DUY NHẤT của snip: clipboard + file + notification
 function snipCommit(cv, how) {
   let png = '';
@@ -5670,6 +5741,7 @@ function snipCommit(cv, how) {
 function snipClose() {
   if (!snipOverlayEl) return;
   const el = snipOverlayEl; snipOverlayEl = null;
+  el.__snipWindow?.classList.remove('snip-picking');
   el.__rawKey?.();
   el.remove();
   inputSetFocus('desktop', null);
@@ -5677,13 +5749,13 @@ function snipClose() {
 }
 // PrtScn: chụp toàn màn hình ngay, không overlay
 function snipFullScreen() {
-  const sb = document.getElementById('screenEl').getBoundingClientRect();
-  return snipCommit(snipRender(0, 0, sb.width, sb.height), 'full screen');
+  return snipCapture('full screen');
 }
 // ═══ CỬA SỔ SNIPPING TOOL (app thật trong registry ADR-9) ═══
 // Ảnh cắt gần nhất được giữ ở đây để cửa sổ hiển thị + lưu/copy lại.
 let snipLast = null;             // { png, w, h, how, t }
 let snipDelay = 0;               // giây trễ trước khi mở overlay (Windows có 0/3/5/10s)
+let snipMode = 'region';
 function renderSnip(el) {
   const has = !!snipLast;
   el.innerHTML = `
@@ -5691,9 +5763,9 @@ function renderSnip(el) {
       <div class="snipapp-bar">
         <button class="snipapp-new" id="snNew">${fi('cut', 14)} New</button>
         <select id="snMode" title="Snipping mode">
-          <option value="region">Rectangle</option>
-          <option value="window">Window</option>
-          <option value="full">Full screen</option>
+          <option value="region" ${snipMode === 'region' ? 'selected' : ''}>Rectangle</option>
+          <option value="window" ${snipMode === 'window' ? 'selected' : ''}>Window</option>
+          <option value="full" ${snipMode === 'full' ? 'selected' : ''}>Full screen</option>
         </select>
         <select id="snDelay" title="Delay">
           ${[0, 3, 5, 10].map(d => `<option value="${d}" ${d === snipDelay ? 'selected' : ''}>${d ? d + 's delay' : 'No delay'}</option>`).join('')}
@@ -5714,7 +5786,7 @@ function renderSnip(el) {
         // "Recent captures" của Snipping Tool: đọc THẲNG các ảnh snip đã lưu trong Pictures
         const recents = ['Pictures/Screenshots', 'Pictures']
           .flatMap(d0 => (fsList(store.get().fs, d0) || [])
-            .filter(f => f.type !== 'folder' && PH_IMG_RE.test(f.name) && /^snip/i.test(f.name))
+            .filter(f => f.type !== 'folder' && PH_IMG_RE.test(f.name) && (d0 === SNIP_DIR || /^snip/i.test(f.name)))
             .map(f => ({ f, dir: d0 })))
           .sort((a, b) => fileMTime(b.f) - fileMTime(a.f)).slice(0, 8);
         if (!recents.length) return '';
@@ -5730,16 +5802,19 @@ function renderSnip(el) {
         : 'No snip yet'}</div>
     </div>`;
   const modeSel = el.querySelector('#snMode');
+  modeSel.onchange = e => { snipMode = e.target.value; };
   el.querySelector('#snDelay').onchange = e => { snipDelay = +e.target.value; };
   el.querySelector('#snNew').onclick = () => {
     audio.click();
     const mode = modeSel.value;
     const go = () => {
-      if (mode === 'full') { snipCaptureFull(); return; }
-      if (mode === 'window') { snipCaptureWindow(); return; }
-      snipOpen();
+      if (!visible || !el.isConnected) return;
+      if (mode === 'full') snipFullScreen();
+      else snipOpen(mode);
     };
-    if (snipDelay > 0) setTimeout(go, snipDelay * 1000); else go();
+    clearTimeout(snipDelayTimer);
+    if (snipDelay > 0) snipDelayTimer = setTimeout(go, snipDelay * 1000);
+    else go();
   };
   // bấm một ảnh trong "Recent captures" → mở bằng Photos (đúng Snipping Tool)
   el.querySelectorAll('[data-snipopen]').forEach(btn => btn.onclick = () => {
@@ -5747,53 +5822,57 @@ function renderSnip(el) {
     const f = fsList(store.get().fs, btn.dataset.snipdir).find(x => x.name === btn.dataset.snipopen);
     if (f) openEntry(f, btn.dataset.snipdir);
   });
-  if (has) {
+  const capture = snipLast;
+  if (capture) {
     el.querySelector('#snCopy').onclick = () => {
       audio.click();
-      clipPush('text', `Screenshot ${snipLast.w}\u00d7${snipLast.h}`, snipLast.png);
-      navigator.clipboard?.writeText(snipLast.png).catch(() => {});
+      clipPush('text', `Screenshot ${capture.w}\u00d7${capture.h}`, capture.png);
+      if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+        const png = fetch(capture.png).then(response => response.blob());
+        navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]).catch(() => {});
+      }
     };
     el.querySelector('#snSave').onclick = async () => {
       audio.click();
       const res = await w11Dialog({ title: 'Save As', icon: 'download', body: 'File name:',
-        input: { value: `Snip ${new Date(snipLast.t).toISOString().slice(11, 19).replace(/:/g, '-')}.png`, select: 'stem' },
+        input: { value: `Snip ${new Date(capture.t).toISOString().slice(11, 19).replace(/:/g, '-')}.png`, select: 'stem' },
         buttons: [{ label: 'Save', primary: true, value: 'ok' }, { label: 'Cancel', value: null }] });
       if (!res || res.value !== 'ok') return;
-      const nm0 = (res.input || '').trim(); if (!nm0) return;
+      const nm0 = (res.input || '').trim();
+      const error = validateRename(nm0);
+      if (error) {
+        await w11Dialog({ title: 'Save As', body: esc(error), buttons: [{ label: 'OK', primary: true, value: 'ok' }] });
+        return;
+      }
       const nm = /\.png$/i.test(nm0) ? nm0 : nm0 + '.png';
-      store.set(st => withDir(st, 'Pictures', ch => {
-        const hit = ch.find(x => x.name === nm);
-        if (hit) { hit.content = snipLast.png; hit.mtime = clockNow(); }
-        else ch.push({ name: nm, type: 'file', content: snipLast.png, mtime: clockNow() });
-      }));
+      const existing = fsResolve(store.get().fs, 'Pictures/' + nm);
+      const revision = fsRevision(existing);
+      if (existing) {
+        if (existing.type === 'folder') return;
+        const replace = await w11Dialog({ title: 'Confirm Save As', body: `<b>${esc(nm)}</b> already exists. Replace it?`,
+          buttons: [{ label: 'Replace', primary: true, value: true }, { label: 'Cancel', value: false }] });
+        if (!replace) return;
+      }
+      if ((fsResolve(store.get().fs, 'Pictures/' + nm) || null) !== existing || fsRevision(existing) !== revision) {
+        showToast({ title: 'Snipping Tool', body: 'The destination changed. Your capture is still open.' });
+        return;
+      }
+      if (!commitDocument('Pictures', nm, capture.png)) return;
       phBitmapCache.clear(); refreshFilesWin();
     };
     el.querySelector('#snEdit').onclick = () => {
       audio.click();
-      const nm = `Snip ${new Date(snipLast.t).getTime()}.png`;
+      const nm = `Snip ${capture.t}.png`;
       store.set(st => withDir(st, 'Pictures', ch => {
-        ch.push({ name: nm, type: 'file', content: snipLast.png, mtime: clockNow() });
+        if (!ch.some(f => f.name === nm)) ch.push({ name: nm, type: 'file', content: capture.png, mtime: clockNow() });
       }));
       phBitmapCache.clear();
       ptOpenExternal('Pictures', nm);
     };
   }
 }
-// chụp NGUYÊN màn hình / cửa sổ đang focus — dùng chung snipRender + snipCommit
-function snipCaptureFull() {
-  const sb = document.getElementById('screenEl').getBoundingClientRect();
-  snipCommit(snipRender(0, 0, sb.width, sb.height), 'fullscreen');
-}
-function snipCaptureWindow() {
-  const rec = focusedWinId ? windows.get(focusedWinId) : null;
-  const sb = document.getElementById('screenEl').getBoundingClientRect();
-  if (!rec || rec.minimized) { snipCaptureFull(); return; }
-  const r = rec.el.getBoundingClientRect();
-  snipCommit(snipRender(r.left - sb.left, r.top - sb.top, r.width, r.height), 'window');
-}
-// Win+Shift+S: overlay kéo chọn vùng
-function snipOpen() {
-  if (snipOverlayEl) return false;
+function snipOpen(initialMode = 'region') {
+  if (snipOverlayEl || snipCapturing) return false;
   closeCtxMenu(); hideSnapFlyout();
   const scr = document.getElementById('screenEl');
   const sb = scr.getBoundingClientRect();
@@ -5808,17 +5887,49 @@ function snipOpen() {
     <div class="snip-sel" hidden></div>`;
   scr.appendChild(ov);
   snipOverlayEl = ov;
+  ov.__snipWindow = windows.get(winOfApp('snip'))?.el;
+  ov.__snipWindow?.classList.add('snip-picking');
   const selEl = ov.querySelector('.snip-sel');
+  const hint = ov.querySelector('.snip-hint');
+  let mode;
+  const setMode = next => {
+    if (next === 'full') { snipClose(); snipFullScreen(); return; }
+    mode = next;
+    selEl.hidden = true;
+    hint.textContent = mode === 'window' ? 'Select a window · Esc to cancel' : 'Drag to snip · W window · F full screen · Esc to cancel';
+    ov.querySelectorAll('[data-snipmode]').forEach(button => {
+      button.classList.toggle('on', button.dataset.snipmode === mode);
+    });
+  };
+  const windowAt = e => document.elementsFromPoint(e.clientX, e.clientY)
+    .map(el => el.closest('.app-window')).find(win => win && win !== ov.__snipWindow);
+  setMode(initialMode === 'window' ? 'window' : 'region');
   let dragging = false, x0 = 0, y0 = 0;
   const local = e => [e.clientX - sb.left, e.clientY - sb.top];
   ov.onpointerdown = e => {
+    if (e.button !== 0 || e.target.closest('.snip-modes')) return;
     e.stopPropagation(); e.preventDefault();
+    if (mode === 'window') {
+      const target = windowAt(e);
+      if (!target) return;
+      snipClose();
+      snipCapture('window', target.getBoundingClientRect());
+      return;
+    }
     dragging = true; [x0, y0] = local(e);
     ov.setPointerCapture(e.pointerId);
     selEl.hidden = false;
     selEl.style.cssText = `left:${x0}px;top:${y0}px;width:0;height:0`;
   };
   ov.onpointermove = e => {
+    if (mode === 'window') {
+      const target = e.target.closest('.snip-modes') ? null : windowAt(e);
+      selEl.hidden = !target;
+      if (!target) return;
+      const r = target.getBoundingClientRect();
+      selEl.style.cssText = `left:${r.left - sb.left}px;top:${r.top - sb.top}px;width:${r.width}px;height:${r.height}px`;
+      return;
+    }
     if (!dragging) return;
     const [x, y] = local(e);
     selEl.style.left = Math.min(x0, x) + 'px'; selEl.style.top = Math.min(y0, y) + 'px';
@@ -5832,34 +5943,16 @@ function snipOpen() {
     const sw = Math.abs(x - x0), sh = Math.abs(y - y0);
     snipClose();
     if (sw < 4 || sh < 4) return;              // click nhầm ⇒ huỷ, không tạo file rác
-    snipCommit(snipRender(sx, sy, sw, sh), 'region');
+    snipCapture('region', new DOMRect(sb.left + sx, sb.top + sy, sw, sh));
   };
-  // Chụp NGUYÊN cửa sổ đang focus (Windows: chế độ Window snip)
-  const snipWindow = () => {
-    const rec = focusedWinId ? windows.get(focusedWinId) : null;
-    const target = rec && !rec.minimized ? rec.el : null;
-    snipClose();
-    if (!target) return;
-    const r = target.getBoundingClientRect();
-    snipCommit(snipRender(r.left - sb.left, r.top - sb.top, r.width, r.height), 'window');
-  };
-  const snipFull = () => {
-    snipClose();
-    snipCommit(snipRender(0, 0, sb.width, sb.height), 'fullscreen');
-  };
-  ov.querySelectorAll('[data-snipmode]').forEach(btn => btn.onpointerdown = e => {
-    e.stopPropagation(); e.preventDefault();
-    const m = btn.dataset.snipmode;
-    if (m === 'window') snipWindow();
-    else if (m === 'full') snipFull();
-    else ov.querySelectorAll('[data-snipmode]').forEach(b2 => b2.classList.toggle('on', b2 === btn));
-  });
+  ov.onpointercancel = () => { dragging = false; selEl.hidden = true; };
+  ov.querySelectorAll('[data-snipmode]').forEach(btn => btn.onclick = () => setMode(btn.dataset.snipmode));
   // ADR-31: overlay sở hữu bàn phím ở scope popup; Esc huỷ
   inputSetFocus('popup', null, ov);
   ov.__rawKey = inputRawKey('popup', e => {
     if (e.key === 'Escape') { e.preventDefault(); snipClose(); }
-    else if (e.key === 'w' || e.key === 'W') { e.preventDefault(); snipWindow(); }
-    else if (e.key === 'f' || e.key === 'F') { e.preventDefault(); snipFull(); }
+    else if (e.key.toLowerCase() === 'w') { e.preventDefault(); setMode('window'); }
+    else if (e.key.toLowerCase() === 'f') { e.preventDefault(); setMode('full'); }
   });
   return true;
 }
@@ -5872,15 +5965,13 @@ function snipOpen() {
 // ============================================================
 // ═══════════════ EDGE BROWSER CORE (ADR-17A) ═══════════════
 // Navigation model 1 source of truth: edgeNav {stack, idx, loading}.
-// currentPage = stack[idx] ?? 'ntp'; URL hiển thị = derived. edgePage/edgeURL giữ làm
-// external-intent seam (Search frozen set chúng). Persistence 'edgeState'.
+// currentPage = stack[idx] ?? 'ntp'; URL hiển thị được suy từ trang hiện tại.
 // ═══ ADR-17B: SESSION MODEL — tabs[] là source of truth; mỗi tab SỞ HỮU nav 17A riêng ═══
 let edgeSession = null;   // {tabs:[{id,nav:{stack,idx,loading},pinned,title}], active, closed:[]}
 let edgeTabSeq = 1;
 // ═══ ADR-57 Phase 7g (Edge): phiên tab thuộc về CỬA SỔ ═══
 // PER-INSTANCE : `session` (tabs + active + closed) — mỗi cửa sổ Edge có bộ tab riêng.
-// PER-APP      : `edgePage`/`edgeURL` (chính comment ADR-17A gọi là *external-intent seam* —
-//                Search frozen ghi vào đây trước khi render), `edgeHist`, `edgeFavs`,
+// PER-APP      : `edgeHist`, `edgeFavs`,
 //                `edgeSettings`, `edgeDls`, `edgeInPrivate`, khoá persist `edgeState2`.
 //
 // DẠNG CONTAINER Ở PHA NÀY = **PROXY**, không phải bản sao. Lý do đo được: `edgeSession` bị
@@ -5990,16 +6081,15 @@ function dlTransition(dl, next) {
     // ═══ COMMIT: điểm DUY NHẤT ghi file vào Filesystem (folder theo edgeSettings 17E) ═══
     dl.savedDir = dl.savedDir || edgeSettingsGet().dlFolder || 'Downloads';
     if (!fsResolve(store.get().fs, dl.savedDir) || !fsWritable(dl.savedDir)) dl.savedDir = 'Downloads';
-    store.set(st => withDir(st, dl.savedDir, ch => {
-      let name = dl.name, i = 2;
-      const dot = name.lastIndexOf('.');
-      while (ch.some(x => x.name === name))
-        name = dot > 0 ? `${dl.name.slice(0, dot)} (${i})${dl.name.slice(dot)}` : `${dl.name} (${i++})`, i++;
-      dl.savedAs = name;
-      // `size` = số byte ĐÃ TẢI THẬT theo model. Không có nó, Explorer đo bằng độ dài
-      // content placeholder ⇒ file 3.5 MB hiện "1 KB" (lệch hẳn với Downloads panel).
-      ch.push({ name, type: 'file', content: edgeDlContent(dl), size: dl.size, mtime: Date.now() });
-    }));
+    const name = availableFileName(fsList(store.get().fs, dl.savedDir), dl.name);
+    const result = saveNewEntries(dl.savedDir, [
+      { name, type: 'file', content: edgeDlContent(dl), size: dl.size, mtime: Date.now() },
+    ]);
+    if (result.saved) dl.savedAs = name;
+    else {
+      dl.state = 'failed';
+      reportFileWriteFailure(result, `${dl.name} could not be saved. Retry the download after freeing space.`);
+    }
   }
   edgeDlPersist();
   return true;
@@ -6031,7 +6121,7 @@ async function edgeDlRequest(name, url, size) {
   const st0 = edgeSettingsGet();
   if (!st0.dlAsk) return edgeDlStart(name, url, size);
   const res = await w11Dialog({ title: 'Save As', icon: 'download',
-    body: `<div style="margin-bottom:6px;color:#5f6b78">Save in: <b>${esc(fsDisplayPath(st0.dlFolder))}</b></div>File name:`,
+    body: `<div style="margin-bottom:6px;color:var(--app-muted)">Save in: <b>${esc(fsDisplayPath(st0.dlFolder))}</b></div>File name:`,
     input: { value: name, select: 'stem' },
     buttons: [{ label: 'Save', primary: true, value: 'ok' }, { label: 'Cancel', value: 'cancel' }] });
   if (res.value !== 'ok' || !res.input.trim() || INVALID_FN.test(res.input.trim())) return null;
@@ -6135,6 +6225,16 @@ function edgePersist() {
     active: ss.active,
   });
 }
+function edgeOpenPage(page) {
+  const existing = windows.get(winOfApp('edge'));
+  edgeIntent = page;
+  try {
+    launch('edge');
+    if (existing && !existing._closing) renderAppBody('edge', existing.el.querySelector('.app-body'));
+  } finally {
+    edgeIntent = null;
+  }
+}
 function renderEdge(el) {
   // ADR-57 Phase 7g: phiên tab của CHÍNH cửa sổ này (proxy ⇒ một cửa sổ = y hệt trước)
   const P = edgeStateOf(winIdOfEl(el));
@@ -6146,22 +6246,19 @@ function renderEdge(el) {
       edgeSessionGet();   // hydrate trước
       P.session = { tabs: [edgeNewTabObj()], active: 0, closed: [] };
       uiSet('edgeState2', null);
-      edgePage = '';   // seam guard: xóa intent cũ còn sót từ phiên cửa sổ trước (stale var)
     }
   }
   const sess = edgeSessionGet();
   const nav = edgeNavGet();
-  // external-intent seam: Search (frozen) set edgePage trước khi renderAppBody.
-  // Internal rerender (tab switch/close/new) set edgePage='' trước để không push nhầm.
-  if (edgePage && edgePage !== 'ntp' && edgePage !== edgeCurrent()) {
+  if (edgeIntent && edgeIntent !== edgeCurrent()) {
     nav.stack = nav.stack.slice(0, nav.idx + 1);
-    nav.stack.push(edgePage);
+    nav.stack.push(edgeIntent);
     nav.idx = nav.stack.length - 1;
-    edgeHistAdd(edgePage);   // ADR-17C: seam push = commit
+    edgeHistAdd(edgeIntent);
     edgePersist();
   }
-  edgePage = edgeCurrent();   // sync seam vars (derived)
-  edgeURL = edgeURLOf(edgePage);
+  let edgePage = edgeCurrent();
+  const edgeURL = edgeURLOf(edgePage);
   // ADR-17B: strip = pinned group trước, unpinned sau (Edge)
   const stripTabs = [...sess.tabs.filter(t => t.pinned), ...sess.tabs.filter(t => !t.pinned)];
   el.innerHTML = `
@@ -6232,8 +6329,8 @@ function renderEdge(el) {
       nav.idx = nav.stack.length - 1;
       edgeHistAdd(page);   // ADR-17C: history CHỈ ghi tại commit (back/forward push=false không ghi)
     }
-    edgePage = edgeCurrent(); edgeURL = edgeURLOf(edgePage);
-    urlEl.value = edgeURL;
+    edgePage = edgeCurrent();
+    urlEl.value = edgeURLOf(edgePage);
     edgePersist();
     refreshNavBtns();
     refreshTabFav();
@@ -6307,13 +6404,13 @@ function renderEdge(el) {
             sandbox="allow-scripts allow-same-origin allow-forms"
             referrerpolicy="no-referrer"></iframe>
         </div>
-        <div id="eFrameBar" style="position:absolute;left:0;right:0;bottom:0;height:26px;background:rgba(247,249,251,.97);
-          border-top:1px solid #e0e5eb;padding:4px 12px;font-size:11px;color:#7c8794;display:flex;gap:12px;align-items:center">
+        <div id="eFrameBar" style="position:absolute;left:0;right:0;bottom:0;height:26px;background:var(--app-surface);
+          border-top:1px solid #e0e5eb;padding:4px 12px;font-size:11px;color:var(--app-muted);display:flex;gap:12px;align-items:center">
           ${r.direct
             ? `<span>${fi('globe', 12)} Original page — real HTML/CSS/JS</span>
-               <a id="eReader" style="cursor:pointer;color:#2565b0">${fi('book', 12)} Not showing? Switch to Reader mode</a>`
+               <a id="eReader" style="cursor:pointer;color:var(--app-link)">${fi('book', 12)} Not showing? Switch to Reader mode</a>`
             : `<span>${fi('book', 12)} Reader mode — this site blocks embedding (X-Frame-Options)</span>
-               <a id="eDirect" style="cursor:pointer;color:#2565b0">${fi('globe', 12)} Try the original</a>`}
+               <a id="eDirect" style="cursor:pointer;color:var(--app-link)">${fi('globe', 12)} Try the original</a>`}
         </div>
       </div>`;
     const fr = bodyEl.querySelector('#eFrame');
@@ -6329,7 +6426,7 @@ function renderEdge(el) {
       fr.src = 'https://r.jina.ai/https://' + (r.orig || host);
       const bar = bodyEl.querySelector('#eFrameBar');
       if (bar) bar.innerHTML = `<span>${fi('book', 12)} Reader mode — ${esc(reason)}</span>
-        <a id="eDirect" style="cursor:pointer;color:#2565b0">${fi('globe', 12)} Try the original</a>`;
+        <a id="eDirect" style="cursor:pointer;color:var(--app-link)">${fi('globe', 12)} Try the original</a>`;
       const dr2 = bodyEl.querySelector('#eDirect');
       if (dr2) dr2.onclick = () => { audio.click(); setLoading(true); fr.src = 'https://' + (r.orig || host); };
     };
@@ -6392,7 +6489,7 @@ function renderEdge(el) {
     applyEdgeZoom();     // ADR-17E `zoom` trước đây chỉ là số trong settings, không surface nào áp
     const page = edgeCurrent();
     const dd = store.derived(), ss = store.get();
-    if (page !== 'ntp' && !page.startsWith('edge://') && !dd.pcOnline) {
+    if (page !== 'ntp' && !page.startsWith('edge://') && !page.startsWith('pdf:') && !dd.pcOnline) {
       const reason = netReason();   // ADR-27: một bản logic dùng chung
       tabTitle.textContent = 'No internet';
       bodyEl.innerHTML = `<div class="edge-offline"><div class="big"><span style="opacity:.25">${fi('nonet', 44)}</span> 🦖</div>
@@ -6460,9 +6557,9 @@ function renderEdge(el) {
           <p style="margin-top:10px">Thử rút dây Ethernet sau PC rồi bấm reload 😉</p>
           <h3 style="margin-top:18px;font-size:14px">${fi('download', 14)} Tài liệu</h3>
           <p style="margin-top:6px;display:flex;gap:14px;flex-wrap:wrap">
-            <a class="edge-dllink" data-dl="phong-hoc-guide.pdf" data-dlsz="2400000" style="cursor:pointer;color:#2565b0">${fi('file', 12)} phong-hoc-guide.pdf (2.4 MB)</a>
-            <a class="edge-dllink" data-dl="lich-hoc.txt" data-dlsz="8500" style="cursor:pointer;color:#2565b0">${fi('file', 12)} lich-hoc.txt (8.5 KB)</a>
-            <a class="edge-dllink" data-dl="tai-lieu-on-tap.zip" data-dlsz="18000000" style="cursor:pointer;color:#2565b0">${fi('zip', 12)} tai-lieu-on-tap.zip (18 MB)</a>
+            <button type="button" class="edge-dllink" data-dl="phong-hoc-guide.pdf" data-dlsz="2400000">${fi('file', 12)} phong-hoc-guide.pdf (2.4 MB)</button>
+            <button type="button" class="edge-dllink" data-dl="lich-hoc.txt" data-dlsz="8500">${fi('file', 12)} lich-hoc.txt (8.5 KB)</button>
+            <button type="button" class="edge-dllink" data-dl="tai-lieu-on-tap.zip" data-dlsz="18000000">${fi('zip', 12)} tai-lieu-on-tap.zip (18 MB)</button>
           </p></div>`;
         bodyEl.querySelectorAll('[data-dl]').forEach(a => a.onclick = () => {
           audio.click();
@@ -6678,8 +6775,8 @@ function renderEdge(el) {
         <div class="pdfv">
           <div class="pdfv-bar">
             <span class="pdfv-nm">${fi('file', 14)} ${esc(pname)}</span>
-            <span class="pdfv-sp"></span>
-            <button class="pdfv-btn" id="pdfSave" title="Save to Downloads">${fi('download', 14)} Save as</button>
+            <span class="pdfv-sp" id="pdfCopyStatus" role="status"></span>
+            <button class="pdfv-btn" id="pdfSave" title="Save a copy to Downloads">${fi('download', 14)} Save a copy</button>
             <button class="pdfv-btn" id="pdfPrint" title="Print">${fi('file', 14)} Print</button>
           </div>
           <div class="pdfv-stage">
@@ -6692,7 +6789,11 @@ function renderEdge(el) {
         </div>`
         : `<div class="edge-offline"><h3>Can't open this PDF</h3><p>${esc(pname)} was moved or deleted.</p></div>`;
       const sv = bodyEl.querySelector('#pdfSave');
-      if (sv) sv.onclick = () => { audio.click(); edgeDlRequest(pname, 'local-file', entrySizeOf(pf) || 24000).then(dl => { if (dl) el.__openShelf?.(); }); };
+      if (sv) sv.onclick = () => {
+        audio.click();
+        const saved = fsCopyInto(pdir, pname, 'Downloads');
+        bodyEl.querySelector('#pdfCopyStatus').textContent = saved ? 'Saved to Downloads' : 'Save failed';
+      };
       const pr = bodyEl.querySelector('#pdfPrint');
       if (pr) pr.onclick = () => { audio.click(); prtPrintDialog({ title: pname, text: String(pf.content || ''), dir: pdir }); };
       return;
@@ -6739,7 +6840,7 @@ function renderEdge(el) {
     } else show();
   };
   // ═══ ADR-17B: TAB OPS — mọi thao tác qua P.session (source of truth duy nhất) ═══
-  const rerenderEdge = () => { edgePage = ''; renderEdge(el); };   // seam guard
+  const rerenderEdge = () => renderEdge(el);
   const rerenderEdge2 = rerenderEdge;   // ADR-17C alias (dùng trong internal pages)
   // ═══ ADR-17C: FAVORITE DIALOG (Ctrl+D / star) — Edge flyout semantics ═══
   const favDialog = async () => {
@@ -6771,7 +6872,7 @@ function renderEdge(el) {
     const ds = edgeDlsGet().slice(0, 5);
     const fmtSz = fmtBytes;
     shelfEl.innerHTML = `<div class="edl-shead"><b>Downloads</b>
-      <a id="edlSeeAll" style="margin-left:auto;cursor:pointer;color:#2565b0;font-size:11.5px">See more</a>
+      <a id="edlSeeAll" style="margin-left:auto;cursor:pointer;color:var(--app-link);font-size:11.5px">See more</a>
       <button class="ehub-x" id="edlShelfX" style="opacity:1">${fi('close', 12)}</button></div>
       ${ds.length ? ds.map(d => `
         <div class="edl-item">
@@ -7263,7 +7364,7 @@ function psRunRedirect(seg, io, sess) {
   const text = buf.join('\n');
   store.set(st => withDir(st, parent, ch => {
     const hit = ch.find(x => x.name === name);
-    if (hit) { hit.content = redirOp === '>>' ? ((hit.content || '') + (hit.content ? '\n' : '') + text) : text; hit.mtime = clockNow(); }
+    if (hit) fsWriteContent(hit, redirOp === '>>' ? ((hit.content || '') + (hit.content ? '\n' : '') + text) : text, clockNow());
     else ch.push({ name, type: 'file', content: text, mtime: clockNow() });
   }));
   refreshFilesWin();
@@ -7443,7 +7544,7 @@ function psExec(cmd, io, sess = psSharedSess) {
       if (!dstParent || !fsWritable(dstParent) || !fsResolve(ss.fs, dstParent)) { err(`${c} : Access to the path is denied or not found.`); break; }
       if (fsList(ss.fs, dstParent).some(x => x.name === dstName)) { err(`${c} : The file '${dstName}' already exists.`); break; }
       store.set(st => {
-        withDir(st, dstParent, ch => ch.push({ ...structuredClone(src), name: dstName, mtime: Date.now() }));
+        withDir(st, dstParent, ch => ch.push({ ...fsCloneEntry(src), name: dstName, mtime: Date.now() }));
         if (isMove) withDir(st, srcParent, ch => { const i = ch.findIndex(x => x.name === srcName); if (i >= 0) ch.splice(i, 1); });
       });
       if (c === 'copy') io.push('        1 file(s) copied.');
@@ -7632,23 +7733,16 @@ function termInitTabs(P = termS(), winId) {
 function termOpenAt(dir) {
   const path = fsCanon(dir) || 'C:/Users/user';
   launch('terminal');
-  // launch() dựng cửa sổ + render đồng bộ, nhưng khi Terminal CHƯA chạy thì state của instance
-  // chỉ tồn tại sau lần render đầu ⇒ đổi cwd ở microtask kế tiếp rồi vẽ lại.
-  const apply = () => {
-    const wid = winOfApp('terminal');
-    if (!wid) return;
-    const P = terminalStateOf(wid);
-    termInitTabs(P, wid);
-    const tab = P.tabs[P.active];
-    if (!tab) return;
-    tab.cwd = path;
-    tab.log.push(`PS ${fsDisplayPath(path)}> `);
-    persistTermTabs(P, wid);
-    const w = windows.get(wid);
-    if (w) renderAppBody('terminal', w.el.querySelector('.app-body'));
-  };
-  apply();
-  setTimeout(apply, 0);
+  const wid = winOfApp('terminal');
+  const w = windows.get(wid);
+  if (!w) return;
+  const P = terminalStateOf(wid);
+  termInitTabs(P, wid);
+  const tab = P.tabs[P.active];
+  tab.cwd = path;
+  tab.log.push(`PS ${fsDisplayPath(path)}> `);
+  persistTermTabs(P, wid);
+  renderAppBody(wid, w.el.querySelector('.app-body'));
 }
 function persistTermTabs(P = termS(), winId) {
   if (winId !== undefined && !sessionRestoreAllowed(winId)) return;   // ADR-61: xem npPersistSession
@@ -7682,7 +7776,7 @@ function renderTerminal(el) {
     log.textContent = tab.log.join('\n'); log.scrollTop = log.scrollHeight;
     promptEl.textContent = promptStr();
   };
-  draw(); setTimeout(() => input.focus(), 30);
+  draw();
   el.onclick = e => { if (!getSelection().toString()) input.focus(); };   // giữ selection để copy
   // tab bar handlers — ✕ THẬT
   el.querySelectorAll('[data-ti]').forEach(x => x.onclick = e => {
@@ -7850,14 +7944,22 @@ function clipPersist() {
   uiSet('clipHistory2', clipHistory.map(x => ({
     ...x,
     // files: chỉ metadata {name,type} — nội dung lấy lại từ fs khi paste
-    data: x.kind === 'text' ? x.data : (x.data ? x.data.map(f => ({ name: f.name, type: f.type })) : null),
+    data: x.kind === 'text' ? x.data : (x.data ? x.data.map(f => ({ name: f.name, type: f.type, dir: f.__dir || f.dir })) : null),
   })));
 }
 // ═══ cửa DUY NHẤT ghi vào history ═══
 function clipPush(kind, label, data) {
   clipHydrate();
+  if (kind === 'text' && clipboard) {
+    clipboard = null;
+    refreshFilesWin();
+  }
   const head = clipHistory[0];
-  if (head && head.kind === kind && head.label === label) {   // dedupe LIÊN TIẾP (Windows)
+  const sameData = kind === 'text' ? head?.data === data
+    : head?.kind === 'files' && head.data?.length === data?.length &&
+      data.every((file, i) => file.name === head.data[i].name && file.__dir === (head.data[i].__dir || head.data[i].dir));
+  if (head && head.kind === kind && head.label === label && sameData) {
+    head.data = data;
     head.t = Date.now();
     clipPersist();
     if (clipHistEl) renderClipFlyout();
@@ -7874,13 +7976,46 @@ function clipPush(kind, label, data) {
   if (clipHistEl) renderClipFlyout();
 }
 function setClipboard(files, cut, fromDir) {
-  clipboard = { files, cut, fromDir };
-  if (!cut) clipPush('files', files.map(f => f.name).join(', '), files.map(f => structuredClone(f)));
+  const snapshots = files.map(f => ({ ...structuredClone(f), __dir: fsCanon(f.__dir || fromDir) }));
+  const sources = cut ? snapshots.map(f => fsList(store.get().fs, f.__dir)
+    .find(item => f.rbId ? item.rbId === f.rbId : item.name === f.name)) : [];
+  clipboard = { files: snapshots, cut, fromDir: fsCanon(fromDir), sources };
+  if (!cut) clipPush('files', snapshots.map(f => f.name).join(', '), snapshots);
+}
+function clipboardHistoryFile(file) {
+  const dir = file.__dir || file.dir;
+  if (file.content !== undefined || file.children !== undefined) return structuredClone(file);
+  const fs = store.get().fs;
+  if (dir) {
+    const live = fsList(fs, dir).find(item => item.name === file.name && item.type === file.type);
+    return live ? { ...structuredClone(live), __dir: dir } : null;
+  }
+  // Older history entries have only a name. Restore them only when that name is unambiguous.
+  const matches = [];
+  const visit = (path, children) => {
+    for (const item of children) {
+      if (item.name === file.name && item.type === file.type) matches.push({ item, dir: path });
+      if (item.children && matches.length < 2) visit(path + '/' + item.name, item.children);
+      if (matches.length > 1) return;
+    }
+  };
+  for (const root of Object.keys(fs)) {
+    if (root !== 'Trash') visit(root, fsList(fs, root));
+    if (matches.length > 1) return null;
+  }
+  return matches.length ? { ...structuredClone(matches[0].item), __dir: matches[0].dir } : null;
 }
 let clipHistEl = null;
 let clipFocusTarget = null;      // textarea/input đang focus khi mở Win+V (paste thẳng)
-function closeClipHistory() {
-  if (clipHistEl) { clipHistEl.classList.remove('open'); const x = clipHistEl; clipHistEl = null; setTimeout(() => x.remove(), 140); }
+function closeClipHistory(restoreFocus = false) {
+  if (!clipHistEl) return;
+  const flyout = clipHistEl;
+  const target = clipFocusTarget;
+  clipHistEl = clipFocusTarget = null;
+  flyout.inert = true;
+  flyout.classList.remove('open');
+  if (restoreFocus && target?.isConnected) target.focus({ preventScroll: true });
+  setTimeout(() => flyout.remove(), 140);
 }
 function renderClipFlyout() {
   if (!clipHistEl) return;
@@ -7893,9 +8028,9 @@ function renderClipFlyout() {
       ${clipHistory.some(x => !x.pinned) ? '<button class="clip-clear" id="clipClearAll">Clear all</button>' : ''}</div>
     ${items.length ? items.map(x => `
       <div class="clip-item ${x.pinned ? 'pinned' : ''}" data-ci="${x.id}">
-        <div class="clip-main">
+        <div class="clip-main" role="button" tabindex="0">
           <span class="clip-txt">${esc(x.label).slice(0, 160)}</span>
-          <span class="clip-time">${x.kind === 'files' ? fi('copy', 10) + ' ' : ''}${relT(x.t)}</span>
+          <span class="clip-time">${x.kind === 'files' ? fi('copy', 10) + ' ' : ''}${relT(x.t)}${x.kind === 'files' && x.data?.length === 1 && (x.data[0].__dir || x.data[0].dir) ? ' · ' + esc(x.data[0].__dir || x.data[0].dir) : ''}</span>
         </div>
         <div class="clip-btns">
           <button class="clip-b" data-cpin="${x.id}" title="${x.pinned ? 'Unpin' : 'Pin'}">${fi('pin', 12)}</button>
@@ -7914,27 +8049,31 @@ function renderClipFlyout() {
     h.t = Date.now();
     clipPersist();
     if (h.kind === 'files') {
-      // re-materialize từ fs nếu data chỉ là metadata (sau reload)
-      const files = (h.data || []).map(f0 => {
-        if (f0.content !== undefined || f0.children !== undefined) return structuredClone(f0);
-        for (const root of ['Documents', 'Downloads', 'Desktop', 'Pictures', 'Music', 'Videos', 'OneDrive', 'D:']) {
-          const hit = fsList(store.get().fs, root).find(x => x.name === f0.name);
-          if (hit) return structuredClone(hit);
-        }
-        return null;
-      }).filter(Boolean);
-      if (files.length) { clipboard = { files, cut: false, fromDir: 'Documents' }; refreshFilesWin(); }
+      const files = (h.data || []).map(clipboardHistoryFile).filter(Boolean);
+      if (files.length) {
+        clipboard = { files, cut: false, fromDir: files[0].__dir, sources: [] };
+        refreshFilesWin(); renderShell();
+      } else showToast({ title: 'Clipboard', body: 'The original items are no longer available.' });
     } else {
+      clipboard = null;
       navigator.clipboard?.writeText(h.data).catch(() => {});
       // Win+V paste thẳng vào ô đang focus (Windows behavior)
       const ta = clipFocusTarget;
-      if (ta && ta.isConnected && (ta instanceof HTMLTextAreaElement || ta instanceof HTMLInputElement) && !ta.readOnly && !ta.disabled) {
+      const editor = ta?.isConnected && ta.closest('.cm-editor') && CM?.EditorView.findFromDOM(ta);
+      if (editor) {
+        editor.dispatch(editor.state.replaceSelection(h.data));
+        editor.focus();
+      } else if (ta?.isConnected && (ta instanceof HTMLTextAreaElement || ta instanceof HTMLInputElement) &&
+          ta.selectionStart !== null && !ta.readOnly && !ta.disabled) {
         ta.focus();
         ta.setRangeText(h.data, ta.selectionStart ?? ta.value.length, ta.selectionEnd ?? ta.value.length, 'end');
         ta.dispatchEvent(new Event('input', { bubbles: true }));
       }
     }
-    closeClipHistory();
+    closeClipHistory(true);
+  });
+  clipHistEl.querySelectorAll('.clip-main').forEach(item => item.onkeydown = e => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); item.click(); }
   });
   clipHistEl.querySelectorAll('[data-cpin]').forEach(b => b.onclick = e => {
     e.stopPropagation(); audio.click();
@@ -7954,7 +8093,7 @@ function renderClipFlyout() {
   };
 }
 function toggleClipHistory() {
-  if (clipHistEl) { closeClipHistory(); return; }
+  if (clipHistEl) { closeClipHistory(true); return; }
   closeCtxMenu();
   clipHydrate();
   clipFocusTarget = document.activeElement;   // nhớ ô đang focus để paste thẳng
@@ -7964,6 +8103,7 @@ function toggleClipHistory() {
   fly.style.right = '12px'; fly.style.bottom = '56px';
   clipHistEl = fly;
   renderClipFlyout();
+  fly.querySelector('.clip-main')?.focus({ preventScroll: true });
   requestAnimationFrame(() => fly.classList.add('open'));
 }
 
@@ -8112,13 +8252,16 @@ async function rbDelete(ents, { permanent = false, silent = false } = {}) {
   audio.click();
   const rbIds = [], items = [];
   store.set(st => {
-    for (const { en } of found) withDir(st, en.dir, ch => {
-      const i = ch.findIndex(x => x.name === en.name);
+    for (const { en, f } of found) withDir(st, en.dir, ch => {
+      const i = ch.indexOf(f);
       if (i < 0) return;
       const [item] = ch.splice(i, 1);
       if (!perm) {
         const id = rbGenId();
-        st.fs.Trash.children.push({ ...item, rbId: id, origin: fsCanon(en.dir), delTime: Date.now() });
+        item.rbId = id;
+        item.origin = fsCanon(en.dir);
+        item.delTime = Date.now();
+        st.fs.Trash.children.push(item);
         rbIds.push(id); items.push({ name: item.name, dir: fsCanon(en.dir) });
       }
     });
@@ -8180,8 +8323,8 @@ async function rbRestore(rbIds, destOverride = null) {
       if (!dn) continue;
       const clash = dn.children.some(x => x.name === tc[i].name);
       if (clash && mode === 'skip') continue;
-      const [raw] = tc.splice(i, 1);
-      const item = { ...raw }; delete item.rbId; delete item.origin; delete item.delTime;
+      const [item] = tc.splice(i, 1);
+      delete item.rbId; delete item.origin; delete item.delTime;
       if (clash && mode === 'replace') {
         const k = dn.children.findIndex(x => x.name === item.name);
         dn.children.splice(k, 1);
@@ -8341,28 +8484,16 @@ function rbItemProps(f) {
   dlg.querySelector('[data-a="cancel"]').onclick = closeDlg;
   dlg.querySelector('[data-a="restore"]').onclick = () => { closeDlg(); rbRestore([f.rbId]); };
 }
-// ── sidebar "Recycle Bin" = drop target: kéo item vào bin = delete (Windows)
-function rbWireBinDrop(el) {
-  const t = el.querySelector('[data-nav="Trash"]');
-  if (!t) return;
-  t.ondragover = e => {
-    if (![...e.dataTransfer.types].includes('application/x-fs-drag')) return;
-    e.preventDefault(); e.dataTransfer.dropEffect = 'move'; t.classList.add('drop-target');
-  };
-  t.ondragleave = () => t.classList.remove('drop-target');
-  t.ondrop = e => {
-    e.preventDefault(); t.classList.remove('drop-target');
-    const data = JSON.parse(e.dataTransfer.getData('application/x-fs-drag') || 'null');
-    if (!data || data.fromDir === 'Trash') return;
-    rbDelete(data.names.map(nm => ({ name: nm, dir: data.fromDir })));
-  };
+function expEntryKey(f) {
+  if (f.rbId) return f.rbId;
+  return f.__dir ? f.__dir + '/' + f.name : f.name;
 }
 function fileCtxItems(f, dir) {
   const isTrash = dir === 'Trash';
   const isFolder = f.type === 'folder';
   const doCut = () => { setClipboard([structuredClone(f)], true, dir); refreshFilesWin(); };
-  const doCopy = () => { setClipboard([structuredClone(f)], false, dir); };
-  const doRename = () => { renaming = f.name; refreshFilesWin(); };
+  const doCopy = () => { setClipboard([f], false, dir); refreshFilesWin(); };
+  const doRename = () => { renaming = expEntryKey(f); refreshFilesWin(); };
   // ADR-20: mọi delete qua rb pipeline (trong bin = purge có confirm, ngoài = recycle)
   const doDelete = () => { isTrash ? rbPurge([f.rbId]) : rbDelete([{ name: f.name, dir }]); };
   const doOpen = () => openEntry(f, dir);
@@ -8482,15 +8613,23 @@ function fileCtxItems(f, dir) {
 function fsCopyInto(srcDir, name, destDir) {
   const src = fsList(store.get().fs, srcDir).find(x => x.name === name);
   if (!src || !fsWritable(destDir)) return;
-  store.set(st => withDir(st, destDir, ch => {
-    let n = 0, nm = name;
-    const dot = name.lastIndexOf('.');
-    const base = dot > 0 ? name.slice(0, dot) : name, ext = dot > 0 ? name.slice(dot) : '';
-    while (ch.some(x => x.name === nm)) nm = `${base} (${++n + 1})${ext}`;
-    ch.push(JSON.parse(JSON.stringify({ ...src, name: nm, mtime: clockNow() })));
-  }));
+  const nm = availableFileName(fsList(store.get().fs, destDir), name);
+  const result = saveNewEntries(destDir, [{ ...fsCloneEntry(src), name: nm, mtime: clockNow() }]);
+  if (!result.saved) {
+    reportFileWriteFailure(result, `The copy of ${name} could not be saved. The original is still available.`);
+    return false;
+  }
   refreshFilesWin();
   renderShell();
+  return true;
+}
+function availableFileName(children, name) {
+  const dot = name.lastIndexOf('.');
+  const base = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : '';
+  let candidate = name, n = 2;
+  while (children.some(file => file.name === candidate)) candidate = `${base} (${n++})${ext}`;
+  return candidate;
 }
 // Nhân bản file trong CÙNG thư mục (Windows: "name - Copy.ext")
 function fsDuplicate(dir, name) {
@@ -8583,11 +8722,12 @@ function openEntry(f, dir) {
 // và trả kèm `el` trong kết quả. Hoàn toàn additive — mọi call-site cũ giữ nguyên chữ ký.
 function w11Dialog(opts, onMount) {
   return new Promise(resolve => {
-    document.querySelector('.w11dlg-wrap')?.remove();
+    [...dialogCancels].forEach(cancel => cancel());
+    const trigger = document.activeElement;
     const wrap = document.createElement('div');
     wrap.className = 'w11dlg-wrap';
     wrap.innerHTML = `
-      <div class="w11dlg">
+      <div class="w11dlg" role="dialog" aria-modal="true" aria-label="${escT(opts.title)}">
         <div class="w11dlg-title">${opts.icon ? fi(opts.icon, 16) : ''}<span>${esc(opts.title)}</span></div>
         <div class="w11dlg-body">${opts.body}
           ${opts.input ? `<input class="w11dlg-in" value="${esc(opts.input.value || '')}">` : ''}</div>
@@ -8602,11 +8742,14 @@ function w11Dialog(opts, onMount) {
     if (onMount) { try { onMount(body); } catch (e) { console.error('[print] dialog mount failed:', e); } }
     let offEsc = null;                       // ADR-31: gỡ raw handler ở MỌI đường thoát
     const done = v => {
+      if (wrap.inert) return;
+      wrap.inert = true;
       offEsc?.(); offEsc = null;
       dialogCancels.delete(cancel);          // AUDIT-FIX (bug B)
       wrap.classList.remove('open'); setTimeout(() => wrap.remove(), 140);
       inputSetFocus('desktop', null);
       focusTopWindow();                      // trả quyền cho cửa sổ đang mở (nếu có)
+      if (overlay.contains(trigger) && !trigger.closest('[inert],.hidden')) trigger.focus({ preventScroll: true });
       // ADR-36: dialog có onMount cần đọc control động ⇒ trả {value, el}. Không có onMount
       // thì giữ NGUYÊN kiểu trả cũ (string | {value,input}) để không phá call-site đã frozen.
       resolve(opts.input ? { value: v, input: inEl?.value ?? '', el: body }
@@ -8620,29 +8763,35 @@ function w11Dialog(opts, onMount) {
     wrap.querySelectorAll('[data-v]').forEach(b => b.onclick = () => done(opts.buttons[+b.dataset.v].value));
     wrap.querySelectorAll('[data-pick]').forEach(o => o.onclick = () => done(o.dataset.pick));
     wrap.onclick = e => { if (e.target === wrap) done(opts.buttons.find(b => !b.primary)?.value); };
-    if (inEl) {
-      setTimeout(() => {
-        inEl.focus();
-        const d = (opts.input.value || '').lastIndexOf('.');
-        if (opts.input.select === 'stem' && d > 0) inEl.setSelectionRange(0, d);
-        else inEl.select();
-      }, 30);
-      inEl.onkeydown = e => {
-        e.stopPropagation();
-        if (e.ctrlKey || e.altKey || e.metaKey) return;   // ADR-31
-        if (e.key === 'Enter') done(opts.buttons.find(b => b.primary)?.value);
-        if (e.key === 'Escape') done(opts.buttons.find(b => !b.primary)?.value);
-      };
-    }
     // ADR-31 bug 11: trước đây listener chỉ gỡ trong nhánh Escape → đóng bằng NÚT
     // để lại keydown toàn cục vĩnh viễn (đo được: 4 dialog = +4 listener).
     // Giờ dialog là scope 'modal' của input service, gỡ ở MỌI đường thoát.
     offEsc = inputRawKey('modal', e => {
       if (e.ctrlKey || e.altKey || e.metaKey) return;   // ADR-31: Ctrl+Esc ≠ Escape
-      if (e.key === 'Escape') { e.preventDefault(); done(opts.buttons.find(b => !b.primary)?.value); }
-      if (e.key === 'Enter' && !isTextEntry(e.target)) { e.preventDefault(); done(opts.buttons.find(b => b.primary)?.value); }
+      if (e.key === 'Escape') { e.preventDefault(); cancel(); }
+      if (e.key === 'Enter' && !e.isComposing && (e.target === inEl || e.target.matches?.('.w11dlg'))) {
+        e.preventDefault(); done(opts.buttons.find(b => b.primary)?.value);
+      }
     });
     inputSetFocus('modal', null, wrap.querySelector('.w11dlg'));
+    const focusables = () => [...wrap.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]')]
+      .filter(el => el.getClientRects().length);
+    wrap.onkeydown = e => {
+      if (e.key !== 'Tab') return;
+      const controls = focusables();
+      const current = controls.indexOf(document.activeElement);
+      if (current === -1 || (e.shiftKey ? current === 0 : current === controls.length - 1)) {
+        e.preventDefault();
+        controls[e.shiftKey ? controls.length - 1 : 0]?.focus();
+      }
+    };
+    const cancelIndex = opts.buttons.findIndex(button => !button.primary);
+    (inEl || wrap.querySelector(`[data-v="${cancelIndex}"]`) || focusables()[0])?.focus({ preventScroll: true });
+    if (inEl) {
+      const dot = inEl.value.lastIndexOf('.');
+      if (opts.input.select === 'stem' && dot > 0) inEl.setSelectionRange(0, dot);
+      else inEl.select();
+    }
   });
 }
 // tên file hợp lệ theo Windows: cấm \ / : * ? " < > | và tên rỗng
@@ -8859,8 +9008,10 @@ function bgCtxItems(dir) {
 // ADR-2: navigation wiring dùng chung cho list view + This PC view
 function wireExplorerNav(el, s) {
   // ADR-57 Phase 7g: điều hướng của CHÍNH cửa sổ này
-  const P = filesStateOf(winIdOfEl(el));
-  const rerender = () => renderAppBody('files', el);
+  const winId = winIdOfEl(el);
+  const P = filesStateOf(winId);
+  const rerender = () => renderAppBody(winId, el);
+  const addressDone = () => { rerender(); el.focus({ preventScroll: true }); };
   // ═══ FINAL: ADDRESS BAR THẬT — click vùng trống breadcrumb → input path, Enter điều hướng ═══
   el.querySelectorAll('[data-crumbdrop]').forEach(ch => ch.onclick = e => {
     e.preventDefault(); e.stopPropagation();
@@ -8918,7 +9069,7 @@ function wireExplorerNav(el, s) {
     inp.oninput = buildAc;
     inp.onkeydown = ev => {
       ev.stopPropagation();
-      if (ev.key === 'Escape') { closeAc(); rerender(); return; }
+      if (ev.key === 'Escape') { closeAc(); addressDone(); return; }
       if ((ev.key === 'ArrowDown' || ev.key === 'ArrowUp') && acEl) {
         ev.preventDefault();
         acIdx = (acIdx + (ev.key === 'ArrowDown' ? 1 : -1) + acItems.length) % acItems.length;
@@ -8934,38 +9085,24 @@ function wireExplorerNav(el, s) {
       if (ev.key !== 'Enter') return;
       if (acEl && acIdx >= 0) { inp.value = acItems[acIdx].full; closeAc(); }
       const p = parsePath(inp.value);
-      if (p && fsResolve(store.get().fs, p)) { closeAc(); audio.click(); navTo(p); rerender(); return; }
-      // ADR-7: path là FILE → mở bằng app associate (Windows mở file từ address bar)
-      if (p && p.includes('/')) {
-        const par = p.slice(0, p.lastIndexOf('/')), fn = p.slice(p.lastIndexOf('/') + 1);
-        const tf = fsList(store.get().fs, par).find(x => x.name === fn);
-        if (tf) { closeAc(); audio.click(); rerender(); openEntry(tf, par); return; }
+      const entry = p && fsResolve(store.get().fs, p);
+      if (entry) {
+        closeAc(); audio.click();
+        if (entry.type === 'folder') { navTo(p); addressDone(); }
+        else { addressDone(); openEntry(entry, fsParent(p)); }
+        return;
       }
       closeAc();
       w11Dialog({ title: APPS.files.name, icon: 'folder',
         body: `Windows can't find '<b>${esc(inp.value.trim())}</b>'. Check the spelling and try again.`,
         buttons: [{ label: 'OK', primary: true, value: 'ok' }] }).then(() => rerender());
     };
-    inp.onblur = () => setTimeout(() => { closeAc(); if (crumbEl.querySelector('.addr-in')) rerender(); }, 150);
+    inp.onblur = () => setTimeout(() => { closeAc(); if (inp.isConnected) rerender(); }, 150);
   };
   // NAVIGATION (P3): sidebar + breadcrumb + back/fwd/up
   el.querySelectorAll('[data-nav]').forEach(x => {
     x.onclick = () => { audio.click(); navTo(x.dataset.nav); rerender(); };
-    // P2: sidebar folder = drop target — ADR-7: CHỈ đích writable (không This PC/C:/Network/Trash)
-    if (fsWritable(x.dataset.nav) && x.dataset.nav !== 'Trash') {
-      x.ondragover = e => {
-        if (![...e.dataTransfer.types].includes('application/x-fs-drag')) return;
-        e.preventDefault();
-        e.dataTransfer.dropEffect = e.ctrlKey ? 'copy' : 'move';
-        x.classList.add('drop-target');
-      };
-      x.ondragleave = () => x.classList.remove('drop-target');
-      x.ondrop = e => {
-        e.preventDefault(); x.classList.remove('drop-target');
-        const data = JSON.parse(e.dataTransfer.getData('application/x-fs-drag') || 'null');
-        if (data) fsDropMove(data, x.dataset.nav, e.ctrlKey);
-      };
-    }
+    explorerDropTarget(x, x.dataset.nav);
   });
   el.querySelector('#xBack').onclick = () => {
     if (!P.back.length) return;
@@ -8985,7 +9122,6 @@ function wireExplorerNav(el, s) {
     const p = fsParent(P.dir);
     if (p) { audio.click(); navTo(p); rerender(); }
   };
-  rbWireBinDrop(el);   // ADR-20: kéo item vào "Recycle Bin" sidebar = delete
 }
 
 // icon sidebar/tile theo known folder (ADR-7 — dùng chung sidebar + Home + This PC)
@@ -9032,7 +9168,7 @@ function renderFiles(el, s) {
   // user thao tác — store.set trong stamp trigger đúng MỘT re-render (idempotent guard trong hàm)
   if (isTrash) setTimeout(rbStampMissing, 0);
   // ADR-20: identity trong bin = rbId (tên KHÔNG unique trong Recycle Bin)
-  const K = f => (isTrash && f.rbId) ? f.rbId : f.name;
+  const K = expEntryKey;
   const nSel = P.selSet.size;
   const rootName = P.dir.split('/')[0];
   // Windows status bar: kích thước vùng chọn theo đơn vị hợp lý + thống kê thư mục
@@ -9098,15 +9234,14 @@ function renderFiles(el, s) {
       ? `<span class="crumb-chev ${target ? 'crumb-drop' : ''}" ${target ? `data-crumbdrop="${escT(target)}"` : ''}>${fi('chevR', 9)}</span>`
       : '')).join('');
   expTabsEnsure();
-  // ADR-40: thanh tab chỉ hiện khi >= 2 tab (đúng Win11)
-  const tabsHtml = P.tabs.length > 1 ? `
+  const tabsHtml = `
     <div class="exp-tabs">
       ${P.tabs.map((t, i) => `<div class="exp-tab ${i === P.tabActive ? 'act' : ''}" data-xtab="${i}" draggable="true" title="${escT(fsDisplayPath(t.dir))}">
           ${fc('folder', 13)}<span>${esc(expTabLabel(t.dir))}</span>
           <button class="exp-tab-x" data-xtabx="${i}" title="Close tab (Ctrl+W)">${fi('close', 10)}</button>
         </div>`).join('')}
       <button class="exp-tab-new" id="xTabNew" title="New tab (Ctrl+T)">${fi('plus', 13)}</button>
-    </div>` : '';
+    </div>`;
   el.innerHTML = `
     ${tabsHtml}
     <div class="exp-cmd">
@@ -9227,8 +9362,8 @@ function renderFiles(el, s) {
   ddBtn('#xView', viewMenuItems());
   ddBtn('#xFilter', filterMenuItems());
   ddBtn('#xMore', [
-    ...(isTrash ? [] : [{ icon: 'check', label: 'Select all', shortcut: 'Ctrl+A', action: () => { setSel(items.map(x => x.name)); rerender(); } },
-    { icon: 'view', label: 'Invert selection', action: () => { setSel(items.filter(x => !P.selSet.has(x.name)).map(x => x.name)); rerender(); } },
+    ...(isTrash ? [] : [{ icon: 'check', label: 'Select all', shortcut: 'Ctrl+A', action: () => { setSel(items.map(K)); rerender(); } },
+    { icon: 'view', label: 'Invert selection', action: () => { setSel(items.filter(x => !P.selSet.has(K(x))).map(K)); rerender(); } },
     { label: 'Select none', action: () => { setSel([]); rerender(); } },
     { sep: true }]),
     ...(isTrash ? [
@@ -9236,12 +9371,13 @@ function renderFiles(el, s) {
       { icon: 'restore', label: 'Restore all items', disabled: !items.length, action: () => rbRestoreAll() },
       { sep: true }] : []),
     { icon: 'info', label: 'Properties', shortcut: 'Alt+Enter', disabled: nSel !== 1,
-      action: () => { const f0 = items.find(x => P.selSet.has(isTrash && x.rbId ? x.rbId : x.name));
+      action: () => { const f0 = items.find(x => P.selSet.has(K(x)));
         if (f0) { isTrash ? rbItemProps(f0) : showProperties(f0, f0.__dir || P.dir); } } },
     { icon: 'folder', label: 'Options', action: () => expFolderOptions() },
   ]);
   // ADR-40: tab strip — chọn / đóng / thêm
   el.querySelectorAll('[data-xtab]').forEach(t => {
+    explorerDropTarget(t, P.tabs[+t.dataset.xtab].dir);
     t.onclick = e => { if (e.target.closest('[data-xtabx]')) return; audio.click(); expTabSelect(+t.dataset.xtab); };
     // ADR-47: chuột giữa đóng tab (Windows/trình duyệt)
     t.onauxclick = e => { if (e.button !== 1) return; e.preventDefault(); audio.click(); expTabClose(+t.dataset.xtab); };
@@ -9249,6 +9385,7 @@ function renderFiles(el, s) {
     t.ondragstart = e => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/x-exptab', t.dataset.xtab); };
     t.ondragover = e => { if (e.dataTransfer.types.includes('text/x-exptab')) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; } };
     t.ondrop = e => {
+      if (!e.dataTransfer.types.includes('text/x-exptab')) return;
       const from = +e.dataTransfer.getData('text/x-exptab');
       if (Number.isInteger(from)) { e.preventDefault(); expTabMove(from, +t.dataset.xtab); }
     };
@@ -9418,8 +9555,8 @@ function renderFiles(el, s) {
     const fdir = f.__dir || P.dir;          // ADR-7: item từ search mang thư mục gốc
     const row = document.createElement('div');
     row.dataset.idx = idx;
-    const isCut = clipboard?.cut && clipboard.fromDir === fdir &&
-      clipboard.files?.some(cf => (isTrash ? cf.rbId === f.rbId : cf.name === f.name));   // ADR-20
+    const isCut = clipboard?.cut && clipboard.files.some(cf =>
+      cf.__dir === fdir && (isTrash ? cf.rbId === f.rbId : cf.name === f.name));
     row.className = (iconMode ? 'exp-tile' : 'exp-row') + (P.selSet.has(K(f)) ? ' sel' : '') + (isCut ? ' cutted' : '');
     if (!iconMode) row.style.gridTemplateColumns = isTrash
       ? 'minmax(140px,1fr) minmax(150px,1fr) 150px 70px 110px'
@@ -9430,7 +9567,7 @@ function renderFiles(el, s) {
       ? `<span class="exp-thumb" style="width:${icoSize}px;height:${Math.round(icoSize * 0.78)}px;
            background-image:url('${phBitmap(f.name, f.content).url}')"></span>` : null;
     const icoHtml = thumb || shortcutIcoHtml(f, deskIconArt(f, icoSize));
-    if (renaming === f.name) {
+    if (renaming === K(f)) {
       // ADR-39: khi ẩn đuôi, ô rename hiện TÊN KHÔNG ĐUÔI và đuôi cũ được gắn lại khi commit
       // (đúng Windows) — nếu không người dùng vô tình xoá mất phần mở rộng.
       const renVal = expDisplayName(f);
@@ -9470,16 +9607,14 @@ function renderFiles(el, s) {
               buttons: [{ label: 'OK', primary: true, value: 'ok' }] }).then(() => rerender());
             return;
           }
+          const prevName = f.name;
+          const file = fsList(store.get().fs, fdir).find(x => x.name === prevName);
           const applyRename = () => {
-            // ADR-32 fix: `f` là object LIVE trong store — sau store.set thì f.name đã
-            // thành tên MỚI, nên pushUndo({from: f.name}) ghi from===to ⇒ Undo Rename
-            // là no-op (đo được: {from:"r6-new.txt", to:"r6-new.txt"}). Chốt tên CŨ trước.
-            const prevName = f.name;
-            store.set(st => withDir(st, fdir, ch => {
-              const ff = ch.find(x => x.name === prevName);
-              if (ff) { ff.name = nv; ff.mtime = clockNow(); }
-            }));
-            pushUndo({ type: 'rename', dir: fdir, from: prevName, to: nv });
+            const files = fsList(store.get().fs, fdir);
+            if (!files.includes(file) || file.name !== prevName || files.some(x => x.name === nv)) { rerender(); return; }
+            store.set(() => { file.name = nv; file.mtime = clockNow(); });
+            pushUndo({ type: 'rename', dir: fdir, from: prevName, to: nv, file });
+            rerender();
           };
           // WINDOWS: đổi EXTENSION → cảnh báo "the file might become unusable"
           const extOf = n => { const d0 = n.lastIndexOf('.'); return d0 > 0 ? n.slice(d0).toLowerCase() : ''; };
@@ -9539,31 +9674,20 @@ function renderFiles(el, s) {
       // ═══ P2: DRAG/DROP — kéo file/folder vào folder khác (move; Ctrl = copy) ═══
       row.draggable = true;
       row.ondragstart = e => {
-        // kéo cả selection nếu row nằm trong selection (search: chỉ row này — mỗi item 1 dir)
-        const names = !searching && P.selSet.has(K(f)) ? [...P.selSet] : [K(f)];
-        e.dataTransfer.setData('application/x-fs-drag', JSON.stringify({ names, fromDir: fdir }));
+        const selected = P.selSet.has(K(f)) ? selFiles() : [f];
+        const items = selected.map(file => ({ dir: file.__dir || P.dir, key: isTrash ? file.rbId : file.name }));
+        e.dataTransfer.setData(DD_MIME, JSON.stringify({ items }));
         e.dataTransfer.effectAllowed = 'copyMove';
         // drag preview: icon + tên (Win11 hiện ghost của item)
         const ghost = document.createElement('div');
         ghost.className = 'drag-ghost';
-        ghost.innerHTML = `${f.type === 'folder' ? fc('folder', 20) : ffile(f.name, 20)} ${esc(names.length > 1 ? names.length + ' items' : f.name)}`;
+        ghost.innerHTML = `${f.type === 'folder' ? fc('folder', 20) : ffile(f.name, 20)} ${esc(items.length > 1 ? items.length + ' items' : f.name)}`;
         document.body.appendChild(ghost);
         e.dataTransfer.setDragImage(ghost, 12, 12);
         setTimeout(() => ghost.remove(), 0);
       };
       if (f.type === 'folder' && !isTrash && fsWritable(fdir + '/' + f.name)) {
-        row.ondragover = e => {
-          if (![...e.dataTransfer.types].includes('application/x-fs-drag')) return;
-          e.preventDefault();
-          e.dataTransfer.dropEffect = e.ctrlKey ? 'copy' : 'move';
-          row.classList.add('drop-target');
-        };
-        row.ondragleave = () => row.classList.remove('drop-target');
-        row.ondrop = e => {
-          e.preventDefault(); row.classList.remove('drop-target');
-          const data = JSON.parse(e.dataTransfer.getData('application/x-fs-drag') || 'null');
-          if (data) fsDropMove(data, fdir + '/' + f.name, e.ctrlKey);
-        };
+        explorerDropTarget(row, fdir + '/' + f.name);
       }
     }
     list.appendChild(row);
@@ -9590,6 +9714,7 @@ function renderFiles(el, s) {
     items.forEach((f, idx) => renderRow(f, idx));
   }
   const mainEl = el.querySelector('.exp-main');
+  explorerDropTarget(mainEl, P.dir);
   // marquee: pointerdown vùng trống → khung chọn; item giao khung = selected
   mainEl.onpointerdown = e => {
     if (e.button !== 0) return;
@@ -9662,7 +9787,7 @@ function renderFiles(el, s) {
     }
     if (e.altKey && e.key === 'Enter' && sel.length === 1) { e.preventDefault(); isTrash ? rbItemProps(sel[0]) : showProperties(sel[0], sel[0].__dir || P.dir); return; }
     if (e.key === 'Enter' && sel.length === 1) { isTrash ? rbItemProps(sel[0]) : openEntry(sel[0], sel[0].__dir || P.dir); return; }
-    if (e.key === 'F2' && sel.length === 1 && !isTrash) { renaming = sel[0].name; rerender(); }
+    if (e.key === 'F2' && sel.length === 1 && !isTrash) { renaming = K(sel[0]); rerender(); }
     if (e.key === 'F5') { e.preventDefault(); rerender(); }
     // ═══ ADR-7: ARROW/HOME/END NAVIGATION trong list (Explorer thật) ═══
     if (['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) && !e.altKey && items.length) {
@@ -9716,9 +9841,13 @@ function renderFiles(el, s) {
       else deleteSel();
     }
     if (e.ctrlKey && e.key === 'a') { e.preventDefault(); setSel(items.map(K)); rerender(); }
-    if (e.ctrlKey && e.key === 'c' && sel.length && !isTrash) setClipboard(sel.map(x => structuredClone(x)), false, sel[0]?.__dir || P.dir);
+    if (e.ctrlKey && !e.shiftKey && e.key === 'c' && sel.length && !isTrash) {
+      e.preventDefault();
+      setClipboard(sel, false, sel[0]?.__dir || P.dir);
+      rerender();
+    }
     if (e.ctrlKey && e.key === 'x' && sel.length && writable) { setClipboard(sel.map(x => structuredClone(x)), true, sel[0]?.__dir || P.dir); rerender(); }
-    if (e.ctrlKey && e.key === 'v' && clipboard && !isTrash) pasteClipboard(P.dir);
+    if (e.ctrlKey && e.key === 'v' && clipboard && !isTrash) { e.preventDefault(); pasteClipboard(P.dir); }
     if (e.ctrlKey && e.shiftKey && (e.key === 'C' || e.key === 'c') && sel.length) {
       e.preventDefault();   // Copy as path (Win11)
       navigator.clipboard?.writeText(sel.map(x => `"${fsDisplayPath(x.__dir || P.dir)}\\${x.name}"`).join('\n')).catch(() => {});
@@ -9759,7 +9888,7 @@ function renderFiles(el, s) {
   };
   if (q('#xCopy')) q('#xCopy').onclick = () => {
     const sel = selFiles(); if (!sel.length) return;
-    setClipboard(sel.map(x => structuredClone(x)), false, sel[0].__dir || P.dir);
+    setClipboard(sel, false, sel[0].__dir || P.dir);
     rerender();
   };
   if (q('#xPaste')) q('#xPaste').onclick = () => pasteClipboard(P.dir);
@@ -9850,12 +9979,13 @@ function renderFiles(el, s) {
 // PER-APP      : npView (zoom/wrap/font/statusBar) — Windows chia sẻ giữa mọi cửa sổ Notepad.
 // ═══ ADR-60: TAB MODEL (Notepad Win11) ═══
 // `tabs[]` là SOURCE OF TRUTH mới; `buf`/`file`/`find` trở thành ACCESSOR trỏ vào tab đang mở.
-// Nhờ vậy 5 helper của ADR-14 (npIsDirty/npDiskText/npFindFile/npPersistSession/npGuardExternal)
+// Nhờ vậy các helper của ADR-14 (npIsDirty/npDiskText/npFindFile/npPersistSession)
 // và MỌI call-site `P.buf`/`P.file`/`P.find` chạy nguyên văn — không sửa một dòng nào của chúng.
 function npNewTab(file, buf) {
   // KHÔNG dùng `??` cho `file`: `undefined` mang nghĩa "chưa seed từ global notepadFile"
   // (hợp đồng ADR-57 Phase 7d), khác hẳn `null` = tài liệu Untitled.
-  return { file: arguments.length ? file : undefined, buf: buf ?? null,
+  return { file: arguments.length ? file : undefined, buf: buf ?? null, revision: file?.revision,
+    savedText: file ? undefined : '',
     find: { open: false, replace: false, q: '', r: '', mcase: false } };
 }
 function npTabHost(o) {
@@ -9892,58 +10022,23 @@ function npS() { return notepadStateOf(winOfApp('notepad')); }
 // `notepadFile` (binding tài liệu) vẫn là biến module: nó là nguồn persist 'notepadFile' của
 // persistShell/hydrateShellState. Phase 7d bổ sung bản per-instance `P.file`; global giữ vai
 // "tài liệu của instance MRU-newest" ⇒ persist không đổi một byte.
-// ADR-14: API cho Registry openFile (mirror ideOpenExternal) — mở file khi cửa sổ ĐANG mở
-// cũng phải đổi document (launch() chỉ restoreWin, không re-render body)
-// AUDIT-FIX (cross-subsystem data loss): npOpenExternal là cửa mở file của MỌI
-// subsystem ngoài Notepad (Explorer double-click, Start Recommended, taskbar jump
-// list, Search, file association). Trước đây nó ghi đè buffer THẲNG, bỏ qua
-// save-guard của ADR-14 → công việc CHƯA LƯU của user bị xoá KHÔNG hỏi
-// (đo được: "<<UNSAVED USER WORK>>" biến mất, không có ở npSession lẫn fs).
-// File > Open trong app thì hỏi đúng — chỉ đường ngoài thủng. Áp đúng cùng
-// save-guard đó tại đây (Save / Don't Save / Cancel), không đổi UI, không đổi
-// hành vi khi buffer sạch.
-function npOpenExternal(dir, name) {
-  if (npIsDirty()) { npGuardExternal(dir, name); return; }
-  npOpenExternalNow(dir, name);
-}
-function npOpenExternalNow(dir, name) {
-  const P = npS();
-  notepadFile = { dir, name };   // ADR-14: nguồn persist 'notepadFile' giữ nguyên
-  P.file = notepadFile;
-  P.buf = null;                  // buffer hydrate lại từ file mới
-  P.find = { open: false, replace: false, q: '', r: '', mcase: false };
-  persistShell();
-  uiSet('npSession', { file: notepadFile, buf: null });
-  launch('notepad');
-  const w = windows.get(winOfApp('notepad'));
-  if (w) renderAppBody('notepad', w.el.querySelector('.app-body'));
-}
-// Cùng contract dialog với npGuardDirty trong renderNotepad (ADR-14) — dùng
-// module-level state nên gọi được từ ngoài closure render.
-function npGuardExternal(dir, name) {
-  const P = npS();
-  const cur = P.file || notepadFile;
-  const pending = P.buf;
-  w11Dialog({ title: 'Notepad', icon: 'notepad',
-    body: `Do you want to save changes to <b>${esc(cur?.name || 'Untitled')}</b>?`,
-    buttons: [{ label: 'Save', primary: true, value: 'save' },
-              { label: "Don't Save", value: 'nosave' },
-              { label: 'Cancel', value: 'cancel' }] })
-    .then(v => {
-      if (v === 'cancel' || v === undefined) return;      // giữ nguyên buffer bẩn
-      if (v === 'save') {
-        if (cur?.name && fsWritable(cur.dir)) {
-          store.set(st => withDir(st, cur.dir, ch => {
-            const f = ch.find(x => x.type !== 'folder' && x.name === cur.name);
-            if (f) { f.content = pending; f.mtime = clockNow(); }
-          }));
-        } else {
-          // Untitled/readonly: không im lặng mất — giữ buffer, huỷ điều hướng
-          return;
-        }
-      }
-      npOpenExternalNow(dir, name);
-    });
+function npOpenExternal(dir, name, winId) {
+  const id = winId || winOfApp('notepad') || 'notepad';
+  launch(id);
+  const w = windows.get(id);
+  if (!w) return;
+  const P = notepadStateOf(id);
+  const ref = fsFileRef(dir, name);
+  const existing = P.tabs.findIndex(t => t.file && (ref.id ? ref.id === t.file.id : ref.dir === t.file.dir && name === t.file.name));
+  if (existing >= 0) P.active = existing;
+  else {
+    const tab = npNewTab(ref, null);
+    if (P.tabs.length === 1 && !P.file && !npIsDirty(P)) P.tabs[0] = tab;
+    else { P.tabs.push(tab); P.active = P.tabs.length - 1; }
+  }
+  if (sessionRestoreAllowed(id)) { notepadFile = P.file; persistShell(); }
+  npPersistSession();
+  renderAppBody(id, w.el.querySelector('.app-body'));
 }
 let npView = null;              // {zoom,wrap,statusBar,font,fontSize} — PER-APP (ADR-57 §B.5)
 const NP_FONTS = ['Consolas', 'Cascadia Mono', 'Segoe UI', 'Courier New'];
@@ -9951,50 +10046,127 @@ function npViewGet() {
   if (!npView) npView = uiGet('npView', null) || { zoom: 100, wrap: true, statusBar: true, font: 'Consolas', fontSize: 13 };
   return npView;
 }
-function npFindFile(st, P = npS()) {
-  const nf = P.file || notepadFile;
-  if (!nf || !nf.name) return null;
-  return fsList(st.fs, nf.dir).find(x => x.type !== 'folder' && x.name === nf.name) || null;
+function documentLocation(ref) {
+  if (!ref) return null;
+  const located = fsLocateFile(store.get().fs, ref);
+  if (located) { ref.dir = located.dir; ref.name = located.file.name; }
+  return located;
 }
-function npDiskText(P = npS()) { const f = npFindFile(store.get(), P); return f ? (f.content || '') : null; }
-// dirty DERIVED — không flag rời (ADR-14)
-function npIsDirty(P = npS()) {
-  if (P.buf === null) return false;
-  const disk = npDiskText(P);
-  return disk === null ? P.buf !== '' : P.buf !== disk;
+async function saveConflict(name, saveCopy) {
+  const answer = await w11Dialog({ title: 'File changed on disk', icon: 'copy',
+    body: `<b>${esc(name)}</b> was saved elsewhere after you opened it. Save a copy to keep your edits.`,
+    buttons: [{ label: 'Save a copy', primary: true, value: 'copy' }, { label: 'Cancel', value: 'cancel' }],
+  });
+  return answer === 'copy' ? saveCopy() : false;
 }
-function npPersistSession(P = npS(), winId) {
-  // ADR-61: hot-exit là session của APP (một bản). Chỉ instance PRIMARY được GHI, nếu không cửa
-  // sổ thứ hai sẽ đè mất tài liệu chưa lưu của cửa sổ thứ nhất — đối xứng với luật khôi phục.
-  if (winId !== undefined && !sessionRestoreAllowed(winId)) return;
-  uiSet('npSession', { file: P.file || notepadFile, buf: npIsDirty(P) ? P.buf : null });
+function commitDocument(dir, name, content) {
+  const result = saveDocument(dir, name, content);
+  if (!result.saved) {
+    reportFileWriteFailure(result, `${name} was not saved. Your edits are still open. Free space or copy your edits before closing.`);
+  }
+  return result.file;
+}
+function reportFileWriteFailure(result, body) {
+  showToast({ title: result.full ? 'Storage full' : 'Save failed', body });
+}
+addEventListener('draft-backup-failed', () => {
+  if (visible) showToast({ title: 'Draft backup failed', body: 'Browser storage is unavailable. Keep this tab open and copy your edits before closing.' });
+});
+function conflictName(name) {
+  const dot = name.lastIndexOf('.');
+  return dot > 0 ? name.slice(0, dot) + ' (conflict)' + name.slice(dot) : name + ' (conflict)';
+}
+function secondaryEditorIds(app, closingId) {
+  return winsOfApp(app).filter(id => !sessionRestoreAllowed(id) &&
+    (closingId ? id === closingId : !windows.get(id)?._closing));
+}
+function npPendingTabs(closingId) {
+  return secondaryEditorIds('notepad', closingId).flatMap(id => notepadStateOf(id).tabs.filter(npTabDirty));
+}
+function idePendingTabs(closingId) {
+  return secondaryEditorIds('code', closingId).flatMap(id => ideStateOf(id).tabs.filter(ideIsDirty));
+}
+function recoverEditorDrafts(closingId) {
+  const notes = npPendingTabs(closingId);
+  for (const tab of notes) {
+    tab.recovered = true;
+    npState0.tabs.push(tab);
+  }
+  if (notes.length) {
+    npPersistSession();
+    const primary = windows.get('notepad');
+    if (closingId && primary && !primary._closing) renderAppBody('notepad', primary.el.querySelector('.app-body'));
+  }
+  const pendingCode = idePendingTabs(closingId).filter(tab => !ideState0.tabs.includes(tab));
+  const activeCode = ideState0.open;
+  ideState0.tabs.push(...new Set(pendingCode));
+  ideState0.open ??= ideState0.tabs[0] ?? null;
+  if (pendingCode.length && closingId) {
+    const primary = windows.get('code');
+    const api = primary && !primary._closing && primary.el.querySelector('.app-body').__ideApi;
+    if (activeCode) api?.refreshAll();
+    else api?.openTab(ideState0.open);
+  }
+  if (ideState0.tabs.length) persistIde();
+  phRecoverDrafts(closingId);
+}
+function npDiskText(P = npS()) { return documentLocation(P.file)?.file.content ?? null; }
+function npIsDirty(P = npS()) { return npTabDirty(P.tabs[P.active]); }
+function npAcceptDisk(tab, file) {
+  tab.buf = tab.savedText = file.content ?? '';
+  tab.revision = fsRevision(file);
+}
+function npPersistSession() {
+  const tabs = [...new Set([...npState0.tabs, ...npPendingTabs()])];
+  uiSet('npSession', { active: npState0.active, tabs: tabs.map(t => ({
+    file: t.file, buf: npTabDirty(t) ? t.buf : null, revision: t.revision,
+    recovered: t.recovered || !npState0.tabs.includes(t),
+  })) });
 }
 // ADR-60: dirty của MỘT tab bất kỳ (nhãn tab phải hiện ● kể cả khi tab đó không active).
 // Dùng lại ĐÚNG quy tắc derived của ADR-14 — không thêm cờ dirty rời.
 function npTabDirty(t) {
   if (!t || t.buf === null || t.buf === undefined) return false;
-  const f = t.file && t.file.name
-    ? fsList(store.get().fs, t.file.dir).find(x => x.type !== 'folder' && x.name === t.file.name)
-    : null;
-  const disk = f ? (f.content || '') : null;
-  return disk === null ? t.buf !== '' : t.buf !== disk;
+  const disk = npDiskText(t);
+  return t.buf !== disk && t.buf !== t.savedText;
 }
 function renderNotepad(el, s) {
   // ADR-57 Phase 7d: document state của CHÍNH cửa sổ này
   const P = notepadStateOf(winIdOfEl(el));
   // seed lazy binding tài liệu từ global (nguồn hydrate ADR-14 'notepadFile' chạy trước mọi render)
-  if (P.file === undefined) P.file = notepadFile;
+  if (P.file === undefined) {
+    const session = uiGet('npSession', null);
+    if (Array.isArray(session?.tabs) && session.tabs.length) {
+      P.tabs = session.tabs.map(t => {
+        const tab = npNewTab(t?.file ?? null, typeof t?.buf === 'string' ? t.buf : null);
+        tab.recovered = !!t?.recovered;
+        if (tab.buf !== null && tab.file) tab.revision = t.revision ?? null;
+        return tab;
+      });
+      P.active = Number.isInteger(session.active) && P.tabs[session.active] ? session.active : 0;
+    } else {
+      const old = session ? session.file : notepadFile;
+      P.file = old && !old.id ? fsFileRef(old.dir, old.name) : old;
+      P.buf = typeof session?.buf === 'string' ? session.buf : null;
+      if (P.buf !== null && P.file) {
+        P.tabs[P.active].revision = null;
+        P.tabs[P.active].savedText = undefined;
+      }
+    }
+  }
   const v = npViewGet();
   // hydrate buffer: session hot-exit → disk → ''
   // ADR-61: CHỈ instance primary được khôi phục `npSession`; cửa sổ thứ hai mở phiên mới.
-  if (P.buf === null) {
-    const sess = sessionRestoreAllowed(winIdOfEl(el)) ? uiGet('npSession', null) : null;
-    if (sess && JSON.stringify(sess.file) === JSON.stringify(P.file) && sess.buf !== null && sess.buf !== undefined) P.buf = sess.buf;
-    else P.buf = npDiskText(P) ?? '';
-  }
-  const title = () => (P.file?.name || 'Untitled') + (npIsDirty(P) ? ' \u25cf' : '');
+  const target = documentLocation(P.file);
+  if (target && (P.buf === null || !npIsDirty(P))) npAcceptDisk(P.tabs[P.active], target.file);
+  else if (P.buf === null) P.buf = '';
+  const title = () => {
+    const dirty = npIsDirty(P);
+    const missing = P.file?.id && !documentLocation(P.file);
+    return (P.file?.name || 'Untitled') + (missing ? ' (missing)' : '') + (dirty ? ' \u25cf' : '');
+  };
   // ADR-60: nhãn của MỘT tab bất kỳ — dirty tính theo chính tab đó, không theo tab đang mở.
-  const tabLabel = (t) => (t.file?.name || 'Untitled') + (npTabDirty(t) ? ' \u25cf' : '');
+  const tabLabel = t => (t.file?.name || 'Untitled') + (t.recovered ? ' (recovered)' : '') + (npTabDirty(t) ? ' \u25cf' : '');
   // ADR-60: thanh tab hiện khi có ≥2 tab (Notepad Win11 ẩn khi chỉ một — cùng quy ước ADR-40).
   const tabsHtml = P.tabs.length > 1 ? `
     <div class="np-tabs">
@@ -10009,7 +10181,7 @@ function renderNotepad(el, s) {
     <div class="np-menu">
       <span data-m="file">File</span><span data-m="edit">Edit</span><span data-m="view">View</span>
       <span class="np-gear" id="npGear" title="Settings">${fi('gear', 13)}</span>
-      <span class="np-title" style="margin-left:auto;color:#8a95a3;font-size:11.5px">${esc(title())}</span>
+      <span class="np-title" style="margin-left:auto;color:var(--app-muted);font-size:11.5px">${esc(title())}</span>
     </div>
     <div class="np-findbar" id="npFindBar" style="display:${P.find.open ? '' : 'none'}"></div>
     <textarea class="np-area" id="npArea" spellcheck="false"></textarea>
@@ -10034,11 +10206,25 @@ function renderNotepad(el, s) {
       const t = P.tabs[+x.dataset.nptab];
       if (!t) return;
       const nm = x.querySelector('.np-tab-nm');
-      if (nm) nm.textContent = (t.file?.name || 'Untitled') + (npTabDirty(t) ? ' \u25cf' : '');
+      if (nm) nm.textContent = tabLabel(t);
       x.title = t.file?.name || 'Untitled';
     });
   };
   const refreshTitle = () => { const t = el.querySelector('.np-title'); if (t) t.textContent = title(); refreshTabs(); };
+  el.__refreshFileLabels = () => {
+    const before = P.buf;
+    let synced = false;
+    for (const tab of P.tabs) {
+      const target = documentLocation(tab.file);
+      if (target && tab.buf !== null && tab.revision !== fsRevision(target.file) && !npTabDirty(tab)) {
+        npAcceptDisk(tab, target.file);
+        synced = true;
+      }
+    }
+    if (before !== P.buf) { ta.value = P.buf; refreshStatus(); }
+    if (synced) npPersistSession();
+    refreshTitle();
+  };
   const refreshStatus = () => {
     const stEl = el.querySelector('#npStatus');
     if (!stEl) return;
@@ -10060,23 +10246,25 @@ function renderNotepad(el, s) {
   };
   const setZoom = z => { npViewGet().zoom = Math.max(10, Math.min(500, z)); uiSet('npView', npView); applyView(); };
   // ─── document ops ───
-  const doSave = async () => {
+  const doSave = async (text = ta.value) => {
     audio.click();
-    if (!P.file || !P.file.name) { await doSaveAs(); return; }
-    if (!fsWritable(P.file.dir)) { await doSaveAs(); return; }   // ADR-5 guard giữ
-    store.set(st => {
-      const ff = npFindFile(st, P);
-      if (ff) { ff.content = ta.value; ff.mtime = Date.now(); }
-      else withDir(st, P.file.dir, ch => ch.push({ name: P.file.name, type: 'file', content: ta.value, mtime: Date.now() }));
-    });
-    P.buf = ta.value;
-    npPersistSession(P, winIdOfEl(el)); refreshTitle();
+    const target = documentLocation(P.file);
+    if (!target || !fsWritable(target.dir)) return doSaveAs(text);
+    const tab = P.tabs[P.active];
+    if (!npTabDirty(tab)) return true;
+    if (tab.revision !== fsRevision(target.file)) {
+      return saveConflict(target.file.name, () => doSaveAs(text, conflictName(target.file.name)));
+    }
+    if (!commitDocument(target.dir, target.file.name, text)) return false;
+    npAcceptDisk(tab, target.file);
+    npPersistSession(); refreshTitle();
+    return true;
   };
-  const doSaveAs = async () => {
+  const doSaveAs = async (text = ta.value, suggestedName = P.file?.name || '*.txt') => {
     const res = await w11Dialog({
       title: 'Save As', icon: 'paste',
-      body: `<div style="margin-bottom:6px;color:#5f6b78">Save in: <b>C:\\Users\\user\\Documents</b></div>File name:`,
-      input: { value: P.file?.name || '*.txt', select: 'stem' },
+      body: `${P.file && !documentLocation(P.file) ? '<p>The original file is missing. Save your edits to another file.</p>' : ''}<div style="margin-bottom:6px;color:var(--app-muted)">Save in: <b>C:\\Users\\user\\Documents</b></div>File name:`,
+      input: { value: suggestedName, select: 'stem' },
       buttons: [{ label: 'Save', primary: true, value: 'save' }, { label: 'Cancel', value: 'cancel' }],
     });
     if (res.value !== 'save') return false;
@@ -10087,43 +10275,49 @@ function renderNotepad(el, s) {
         buttons: [{ label: 'OK', primary: true, value: 'ok' }] });
       return false;
     }
-    const exists = fsList(store.get().fs, 'Documents').some(x => x.name === name);
-    if (exists && name !== P.file?.name) {
+    const existing = fsResolve(store.get().fs, 'Documents/' + name);
+    if (existing?.type === 'folder') {
+      await w11Dialog({ title: 'Save As', body: `A folder named <b>${esc(name)}</b> already exists.`,
+        buttons: [{ label: 'OK', primary: true, value: 'ok' }] });
+      return false;
+    }
+    const existingRevision = fsRevision(existing);
+    if (existing && (existing !== documentLocation(P.file)?.file || P.tabs[P.active].revision !== existingRevision)) {
       const ow = await w11Dialog({ title: 'Confirm Save As', icon: 'copy',
         body: `<b>${esc(name)}</b> already exists.<br>Do you want to replace it?`,
         buttons: [{ label: 'Yes', primary: true, value: 'yes' }, { label: 'No', value: 'no' }] });
       if (ow !== 'yes') return false;
     }
-    P.file = { dir: 'Documents', name };
-    notepadFile = P.file;                 // ADR-14: persistShell/'notepadFile' đọc global
-    store.set(st => withDir(st, 'Documents', ch => {
-      const ex = ch.find(x => x.name === name);
-      if (ex) { ex.content = ta.value; ex.mtime = Date.now(); }
-      else ch.push({ name, type: 'file', content: ta.value, mtime: Date.now() });
-    }));
-    P.buf = ta.value;
-    persistShell(); npPersistSession(P, winIdOfEl(el)); refreshTitle();
+    if ((fsResolve(store.get().fs, 'Documents/' + name) || null) !== existing || fsRevision(existing) !== existingRevision) {
+      showToast({ title: 'Notepad', body: 'The destination changed. Your draft is still open.' });
+      return false;
+    }
+    const saved = commitDocument('Documents', name, text);
+    if (!saved) return false;
+    P.file = fsFileRef('Documents', name);
+    npAcceptDisk(P.tabs[P.active], saved);
+    if (sessionRestoreAllowed(winIdOfEl(el))) notepadFile = P.file;
+    persistShell(); npPersistSession(); refreshTitle();
     return true;
   };
   // ═══ SAVE-GUARD pipeline (ADR-14): New/Open khi dirty → Save/Don't Save/Cancel ═══
-  const npGuardDirty = async () => {
-    P.buf = ta.value;
+  const npGuardDirty = async (text = ta.value) => {
+    P.buf = text;
     if (!npIsDirty(P)) return true;
     const v2 = await w11Dialog({ title: 'Notepad', icon: 'notepad',
       body: `Do you want to save changes to <b>${esc(P.file?.name || 'Untitled')}</b>?`,
       buttons: [{ label: 'Save', primary: true, value: 'save' }, { label: "Don't Save", value: 'nosave' }, { label: 'Cancel', value: 'cancel' }] });
     if (v2 === 'cancel' || v2 === undefined) return false;
-    if (v2 === 'save') {
-      if (P.file?.name && fsWritable(P.file.dir)) { await doSave(); return true; }
-      return await doSaveAs();
-    }
+    if (v2 === 'save') return doSave(text);
     return true;   // nosave
   };
   const openDoc = (dir, name) => {
-    P.file = name ? { dir, name } : null;
+    P.file = name ? fsFileRef(dir, name) : null;
+    P.tabs[P.active].savedText = name ? undefined : '';
+    P.tabs[P.active].revision = P.file?.revision;
     notepadFile = P.file;                 // ADR-14: persistShell/'notepadFile' đọc global
     P.buf = null; P.find = { open: false, replace: false, q: '', r: '', mcase: false };
-    persistShell(); npPersistSession(P, winIdOfEl(el));
+    persistShell(); npPersistSession();
     renderNotepad(el, store.get());
     // track recent (shared key — Start Recommended/jump list tự thấy)
     if (name) {
@@ -10147,10 +10341,10 @@ function renderNotepad(el, s) {
     const r0 = el.querySelector('[data-m="file"]').getBoundingClientRect();
     showCtxMenu(r0.left, r0.bottom + 2, [
       ...(recent.length ? [
-        { label: '<b style="font-size:11.5px;color:#5f6b78">Recent</b>', disabled: true },
+        { label: '<b style="font-size:11.5px;color:var(--app-muted)">Recent</b>', disabled: true },
         ...recent.map(r => ({ icon: 'file', label: esc(r.name), action: () => openDoc(r.dir, r.name) })),
         { sep: true }] : []),
-      { label: '<b style="font-size:11.5px;color:#5f6b78">Documents</b>', disabled: true },
+      { label: '<b style="font-size:11.5px;color:var(--app-muted)">Documents</b>', disabled: true },
       ...(docs.length ? docs.map(d2 => ({ icon: 'file', label: esc(d2.name), action: () => openDoc('Documents', d2.name) }))
         : [{ label: '(empty)', disabled: true }]),
     ]);
@@ -10265,10 +10459,10 @@ function renderNotepad(el, s) {
     const r0 = e.currentTarget.getBoundingClientRect();
     const v2 = npViewGet();
     showCtxMenu(r0.left, r0.bottom + 2, [
-      { label: '<b style="font-size:11.5px;color:#5f6b78">Font family</b>', disabled: true },
+      { label: '<b style="font-size:11.5px;color:var(--app-muted)">Font family</b>', disabled: true },
       ...NP_FONTS.map(fnt => ({ label: fnt, check: v2.font === fnt, action: () => { v2.font = fnt; uiSet('npView', npView); applyView(); } })),
       { sep: true },
-      { label: '<b style="font-size:11.5px;color:#5f6b78">Font size</b>', disabled: true },
+      { label: '<b style="font-size:11.5px;color:var(--app-muted)">Font size</b>', disabled: true },
       ...[11, 12, 13, 14, 16, 18].map(sz => ({ label: String(sz), check: v2.fontSize === sz, action: () => { v2.fontSize = sz; uiSet('npView', npView); applyView(); } })),
     ]);
   };
@@ -10334,44 +10528,29 @@ function renderNotepad(el, s) {
     if (i === P.active || i < 0 || i >= P.tabs.length) return;
     P.buf = ta.value;                 // chốt buffer tab đang rời (accessor ⇒ ghi vào đúng tab)
     P.active = i;
-    npPersistSession(P, winIdOfEl(el));
+    npPersistSession();
     renderNotepad(el, store.get());
   };
   const npNewTabOp = () => {
     P.buf = ta.value;
     P.tabs.push(npNewTab(null, ''));  // tab mới = Untitled rỗng (không hydrate từ npSession)
     P.active = P.tabs.length - 1;
-    npPersistSession(P, winIdOfEl(el));
+    npPersistSession();
     renderNotepad(el, store.get());
   };
-  // Lưu MỌI tab đang bẩn: tab đã có file thì ghi thẳng xuống fs; tab Untitled cần hỏi tên nên
-  // chuyển sang tab đó rồi dùng đúng hộp thoại Save As sẵn có (không nhân bản logic lưu).
   const npSaveAll = async () => {
     P.buf = ta.value;
     const prev = P.active;
     for (let i = 0; i < P.tabs.length; i++) {
       const t = P.tabs[i];
       if (!npTabDirty(t)) continue;
-      if (t.file?.name && fsWritable(t.file.dir)) {
-        const { dir, name } = t.file;
-        const text = t.buf ?? '';
-        store.set(st => withDir(st, dir, ch => {
-          const hit = ch.find(x => x.name === name);
-          if (hit) { hit.content = text; hit.mtime = clockNow(); }
-          else ch.push({ name, type: 'file', content: text, mtime: clockNow() });
-        }));
-      } else {
-        P.active = i;
-        renderNotepad(el, store.get());
-        const w = windows.get(winOfApp('notepad'));
-        const body = w ? w.el.querySelector('.app-body') : el;
-        const ta2 = body.querySelector('#npArea');
-        if (ta2) ta2.value = t.buf ?? '';
-        await doSaveAs();
-        return;                      // dialog đã re-render; dừng vòng lặp để không chạy trên DOM cũ
-      }
+      P.active = i;
+      if (!await doSave(t.buf)) break;
     }
-    P.active = Math.min(prev, P.tabs.length - 1);
+    P.active = prev;
+    notepadFile = P.file;
+    persistShell();
+    npPersistSession();
     refreshFilesWin();
     renderNotepad(el, store.get());
   };
@@ -10382,7 +10561,7 @@ function renderNotepad(el, s) {
     if (npTabDirty(P.tabs[i])) {
       const prev = P.active;
       P.active = i;                   // trỏ tạm để dialog/doSave thao tác đúng tài liệu
-      const ok = await npGuardDirty();
+      const ok = await npGuardDirty(P.buf);
       if (!ok) { P.active = prev; renderNotepad(el, store.get()); return; }
       P.active = prev;
     }
@@ -10390,7 +10569,9 @@ function renderNotepad(el, s) {
     if (!P.tabs.length) P.tabs.push(npNewTab(null, ''));       // Notepad luôn còn ≥1 tab
     if (P.active > i) P.active--;
     if (P.active >= P.tabs.length) P.active = P.tabs.length - 1;
-    npPersistSession(P, winIdOfEl(el));
+    notepadFile = P.file;
+    persistShell();
+    npPersistSession();
     renderNotepad(el, store.get());
   };
   el.querySelectorAll('[data-nptab]').forEach(x => {
@@ -10488,12 +10669,13 @@ function renderNotepad(el, s) {
     audio.keyTap();
     P.buf = ta.value;
     refreshTitle();
-    npPersistSession(P, winIdOfEl(el));
+    npPersistSession();
     refreshStatus();
   };
   applyView();
   refreshStatus();
   if (P.find.open) renderFindBar();
+  else appKeyBridge(el, () => el.querySelector('#npArea'));
 }
 
 
@@ -10718,14 +10900,18 @@ function renderCalcConverter(el) {
   };
   el.querySelectorAll('[data-ck]').forEach(b => b.onclick = () => { audio.click(); typeKey(b.dataset.ck); });
   const root = el.querySelector('#calcRoot');
-  root.onkeydown = e => {
+  const converterKeys = e => {
     e.stopPropagation();
+    if (e.target instanceof HTMLSelectElement) return;
     if (/^[0-9]$/.test(e.key)) { e.preventDefault(); typeKey(e.key); }
     else if (e.key === '.' || e.key === ',') { e.preventDefault(); typeKey('.'); }
     else if (e.key === 'Backspace') { e.preventDefault(); typeKey('⌫'); }
-    else if (e.key === 'Escape' || e.key === 'Delete') { e.preventDefault(); typeKey('C'); }
+    else if (e.key === 'Delete') { e.preventDefault(); typeKey('C'); }
   };
-  setTimeout(() => root.focus(), 20);
+  root.onkeydown = converterKeys;
+  el.onkeydown = converterKeys;
+  winOnEscape(el, () => { typeKey('C'); return true; });
+  appKeyBridge(el, () => root);
 }
 function renderCalc(el) {
   calcHydrate();
@@ -10799,6 +10985,8 @@ function renderCalc(el) {
   // không ăn (đo được: 7*8= không đổi gì; ép root.focus() thì 5+5=10 chạy).
   // Tách thành hàm dùng chung, gắn thêm ở MỨC CỬA SỔ.
   const calcKeys = e => {
+    if (e.target instanceof HTMLSelectElement ||
+        (e.target instanceof HTMLButtonElement && (e.key === 'Enter' || e.key === ' '))) return false;
     // ADR-15: clipboard (Windows Calculator Ctrl+C/V)
     if (e.ctrlKey && e.key === 'c') {
       e.preventDefault();
@@ -10832,8 +11020,12 @@ function renderCalc(el) {
     if (isTextEntry(e.target)) return;      // ô nhập lồng trong app tự xử lý
     calcKeys(e);
   };
-  setTimeout(() => root.focus(), 30);
-  el.onclick = () => root.focus();
+  winOnEscape(el, () => {
+    if (cst.histOpen) { cst.histOpen = false; renderCalc(el); }
+    else press('C');
+    return true;
+  });
+  appKeyBridge(el, () => root);
   // history flyout
   el.querySelector('#calcHistBtn').onclick = e => {
     e.stopPropagation(); audio.click();
@@ -10992,15 +11184,53 @@ const phState0 = {
   cropOn: false,                // ADR-53: đang ở chế độ chọn vùng crop
   cropRect: null,               // ADR-53: {x,y,w,h} theo toạ độ ẢNH GỐC
 };
+const phRecovered = [];
+function phDirty(P) { return P?.view === 'viewer' && (P.rot % 360 !== 0 || !!P.cropRect); }
+function phSession(P) {
+  const dirty = phDirty(P);
+  return {
+    cur: P.view === 'viewer' ? P.cur : null,
+    rot: dirty ? P.rot : 0,
+    cropRect: dirty ? P.cropRect : null,
+    source: dirty && P.loaded?.ref === P.cur ? P.loaded.file : null,
+  };
+}
+function phRestoreSession(P, session) {
+  if (!session?.cur) return;
+  P.cur = session.cur;
+  P.view = 'viewer';
+  P.rot = session.rot || 0;
+  P.cropRect = session.cropRect || null;
+  P.cropOn = !!P.cropRect;
+  if (session.source) P.loaded = { ref: P.cur, file: session.source };
+}
+function phSecondaryDrafts(closingId) {
+  return secondaryEditorIds('photos', closingId).map(id => windows.get(id)?.state.photos).filter(phDirty);
+}
+function phPersistSessions(includeOpen = true) {
+  uiSet('phState', phSession(phState0));
+  uiSet('phDrafts', includeOpen ? [...phRecovered, ...phSecondaryDrafts().map(phSession)] : phRecovered.slice());
+}
+function phRecoverDrafts(closingId) {
+  if (!_phHydrated) return;
+  const drafts = phSecondaryDrafts(closingId);
+  if (drafts.length) {
+    phRecovered.push(...drafts.map(phSession));
+    phPersistSessions(!!closingId);
+  }
+}
 function photosStateOf(winId) {
   const st = winId ? stateOf(winId) : null;
   if (!st) return phState0;                 // gọi ngoài cửa sổ (registry openFile, timer) — không ném
   // ADR-57 Phase 10: ĐÂY LÀ "một dòng" mà Phase 7c đã hẹn trước. Instance PRIMARY vẫn dùng
   // `phState0` (giữ nguyên 3 hành vi sống-qua-close đã đo ở 7c); instance thứ hai trở đi nhận
   // container RIÊNG và mở ở gallery.
-  if (!st.photos) st.photos = wsIsPrimary(winId) ? phState0
-    : { view: 'gallery', cur: null, zoom: null, fitZ: 1, rot: 0, pan: { x: 0, y: 0 },
-        slide: null, cropOn: false, cropRect: null };
+  if (!st.photos) {
+    st.photos = wsIsPrimary(winId) ? phState0
+      : { view: 'gallery', cur: null, zoom: null, fitZ: 1, rot: 0, pan: { x: 0, y: 0 },
+          slide: null, cropOn: false, cropRect: null };
+    if (!wsIsPrimary(winId) && phRecovered.length) phRestoreSession(st.photos, phRecovered.shift());
+  }
   return st.photos;
 }
 // helper ngoài renderer không nhận `el` ⇒ nhắm instance MRU-newest của Photos (quy ước ADR-57)
@@ -11017,7 +11247,7 @@ function phBitmap(name, content) {
     phBitmapCache.set(key, out);
     return out;
   }
-  const h = phHash(key);
+  const h = phHash(content || name);
   const W = 640 + (h % 5) * 160, H = 400 + ((h >> 3) % 4) * 120;
   const cv = document.createElement('canvas');
   cv.width = W; cv.height = H;
@@ -11061,169 +11291,127 @@ function phCollection() {
 }
 function phFindCur(P = phS()) {
   if (!P.cur) return null;
-  return phListIn(P.cur.dir).find(f => f.name === P.cur.name) || null;
+  if (!P.cur.id) P.cur = fsFileRef(P.cur.dir, P.cur.name);
+  const file = documentLocation(P.cur)?.file;
+  const editing = P.rot % 360 !== 0 || P.cropOn;
+  if (file && (!editing || P.loaded?.ref !== P.cur)) {
+    P.cur.revision = fsRevision(file);
+    P.loaded = { ref: P.cur, file: { ...file } };
+  }
+  if (editing && P.loaded?.ref === P.cur) return { ...P.loaded.file, name: P.cur.name };
+  return file || (P.loaded?.ref === P.cur ? P.loaded.file : null);
 }
 function phStopSlide(P = phS()) { if (P.slide) { clearInterval(P.slide); P.slide = null; } }
 function phResetView(P = phS()) { P.zoom = null; P.rot = 0; P.pan = { x: 0, y: 0 }; }
-// ═══ ADR-50: ghi góc xoay thành ẢNH THẬT trong fs ═══
-// Vẽ bitmap hiện tại vào canvas đã xoay → PNG dataURL → store.set (cùng cửa ghi fs của cả hệ).
-// asCopy=true: tạo file mới "name (rotated).png"; false: ghi đè chính file đang xem.
-// ═══ ADR-53: CROP — chọn vùng trên ảnh rồi cắt thành ảnh THẬT ═══
 function phCropReset(P = phS()) { P.cropOn = false; P.cropRect = null; }
-// cắt theo phCropRect rồi ghi file (asCopy: tạo bản mới, ngược lại ghi đè)
+function phCommitEdit(P, asCopy, suffix, draw) {
+  const source = phFindCur(P);
+  if (!source) return false;
+  const ref = P.cur;
+  const content = source.content;
+  const revision = ref.revision;
+  const bitmap = phBitmap(source.name, content);
+  const img = new Image();
+  img.onload = () => {
+    if (P.cur !== ref || !store.derived().pcOn) return;
+    const live = documentLocation(ref);
+    if (!asCopy && live && fsWritable(live.dir) && fsRevision(live.file) !== revision) {
+      saveConflict(source.name, () => phCommitEdit(P, true, suffix, draw));
+      return;
+    }
+    if (!asCopy && (!live || !fsWritable(live.dir))) {
+      showToast({ title: 'Photos', body: 'The original is missing, read-only or has changed. Save a copy to keep your edits.' });
+      return;
+    }
+    const canvas = document.createElement('canvas');
+    draw(canvas, img);
+    const png = canvas.toDataURL('image/png');
+    const dir = live && fsWritable(live.dir) ? live.dir : 'Pictures';
+    let name = live?.file.name;
+    if (asCopy) {
+      const base = source.name.replace(/\.[^.]+$/, '');
+      const children = fsList(store.get().fs, dir);
+      let n = 1;
+      name = base + ' (' + suffix + ').png';
+      while (children.some(x => x.name === name)) name = base + ' (' + suffix + ' ' + (++n) + ').png';
+    }
+    if (!commitDocument(dir, name, png)) return;
+    P.cur = fsFileRef(dir, name);
+    phBitmapCache.clear();
+    phCropReset(P);
+    phResetView(P);
+    for (const [id, win] of windows) {
+      if (win.state.photos === P && !win.minimized && !win._closing) renderAppBody(id, win.el.querySelector('.app-body'));
+    }
+    phPersistSessions();
+  };
+  img.onerror = () => showToast({ title: 'Photos', body: 'This image could not be saved.' });
+  img.src = bitmap.url;
+  return true;
+}
 function phCommitCrop(asCopy, P = phS()) {
   const r = P.cropRect;
   if (!r || r.w < 2 || r.h < 2) return false;
-  const f = phFindCur(P);
-  if (!f) return false;
-  const dir = P.cur.dir;
-  if (!fsWritable(dir)) {
-    w11Dialog({ title: 'Photos', icon: 'warning', body: 'This location is read-only.',
-      buttons: [{ label: 'OK', primary: true, value: 'ok' }] });
-    return false;
-  }
-  const bm = phBitmap(f.name, f.content);
-  const img = new Image();
-  img.onload = () => {
-    const cv = document.createElement('canvas');
-    cv.width = Math.max(1, Math.round(r.w));
-    cv.height = Math.max(1, Math.round(r.h));
-    cv.getContext('2d').drawImage(img, r.x, r.y, r.w, r.h, 0, 0, cv.width, cv.height);
-    let png = '';
-    try { png = cv.toDataURL('image/png'); } catch { png = ''; }
-    if (!png) return;
-    const base = f.name.replace(/\.[^.]+$/, '');
-    store.set(st => withDir(st, dir, ch => {
-      if (asCopy) {
-        let n = 1, name = `${base} (cropped).png`;
-        while (ch.some(x => x.name === name)) name = `${base} (cropped ${++n}).png`;
-        ch.push({ name, type: 'file', content: png, mtime: clockNow() });
-        P.cur = { dir, name };
-      } else {
-        const hit = ch.find(x => x.name === f.name);
-        if (hit) { hit.content = png; hit.mtime = clockNow(); }
-      }
-    }));
-    phBitmapCache.clear();
-    phCropReset(P);
-    P.zoom = null; P.rot = 0; P.pan = { x: 0, y: 0 };
-    uiSet('phState', { cur: P.cur });
-    refreshFilesWin();
-    const w = windows.get(winOfApp('photos'));
-    if (w) renderPhotos(w.el.querySelector('.app-body'), store.get());
-  };
-  img.src = bm.url;
-  return true;
+  return phCommitEdit(P, asCopy, 'cropped', (canvas, img) => {
+    canvas.width = Math.max(1, Math.round(r.w));
+    canvas.height = Math.max(1, Math.round(r.h));
+    canvas.getContext('2d').drawImage(img, r.x, r.y, r.w, r.h, 0, 0, canvas.width, canvas.height);
+  });
 }
-// Lật ảnh THẬT (ngang/dọc) rồi ghi xuống fs — cùng cửa ghi với rotate/crop.
 function phCommitFlip(axis, P = phS()) {
-  const f = phFindCur(P);
-  if (!f) return false;
-  const dir = P.cur.dir;
-  if (!fsWritable(dir)) {
-    w11Dialog({ title: 'Photos', icon: 'warning', body: 'This location is read-only.',
-      buttons: [{ label: 'OK', primary: true, value: 'ok' }] });
-    return false;
-  }
-  const bm = phBitmap(f.name, f.content);
-  const img = new Image();
-  img.onload = () => {
-    const cv = document.createElement('canvas');
-    cv.width = img.width; cv.height = img.height;
-    const c = cv.getContext('2d');
-    c.translate(axis === 'h' ? cv.width : 0, axis === 'v' ? cv.height : 0);
-    c.scale(axis === 'h' ? -1 : 1, axis === 'v' ? -1 : 1);
-    c.drawImage(img, 0, 0);
-    let png = '';
-    try { png = cv.toDataURL('image/png'); } catch { png = ''; }
-    if (!png) return;
-    store.set(st => withDir(st, dir, ch => {
-      const hit = ch.find(x => x.name === f.name);
-      if (hit) { hit.content = png; hit.mtime = clockNow(); }
-    }));
-    phBitmapCache.clear();
-    P.zoom = null; P.pan = { x: 0, y: 0 };
-    uiSet('phState', { cur: P.cur });
-    refreshFilesWin();
-    const w = windows.get(winOfApp('photos'));
-    if (w) renderPhotos(w.el.querySelector('.app-body'), store.get());
-  };
-  img.src = bm.url;
-  return true;
+  return phCommitEdit(P, false, 'flipped', (canvas, img) => {
+    canvas.width = img.width;
+    canvas.height = img.height;
+    const ctx = canvas.getContext('2d');
+    ctx.translate(axis === 'h' ? canvas.width : 0, axis === 'v' ? canvas.height : 0);
+    ctx.scale(axis === 'h' ? -1 : 1, axis === 'v' ? -1 : 1);
+    ctx.drawImage(img, 0, 0);
+  });
 }
 function phCommitRotation(asCopy, P = phS()) {
   const rot = ((P.rot % 360) + 360) % 360;
   if (!rot) return false;
-  const f = phFindCur(P);
-  if (!f) return false;
-  const dir = P.cur.dir;
-  if (!fsWritable(dir)) {
-    w11Dialog({ title: 'Photos', icon: 'warning', body: 'This location is read-only.',
-      buttons: [{ label: 'OK', primary: true, value: 'ok' }] });
-    return false;
-  }
-  const bm = phBitmap(f.name, f.content);
-  const img = new Image();
-  img.onload = () => {
+  return phCommitEdit(P, asCopy, 'rotated', (canvas, img) => {
     const swap = rot === 90 || rot === 270;
-    const cv = document.createElement('canvas');
-    cv.width = swap ? img.height : img.width;
-    cv.height = swap ? img.width : img.height;
-    const c = cv.getContext('2d');
-    c.translate(cv.width / 2, cv.height / 2);
-    c.rotate(rot * Math.PI / 180);
-    c.drawImage(img, -img.width / 2, -img.height / 2);
-    let png = '';
-    try { png = cv.toDataURL('image/png'); } catch { png = ''; }
-    if (!png) return;
-    const base = f.name.replace(/\.[^.]+$/, '');
-    store.set(st => withDir(st, dir, ch => {
-      if (asCopy) {
-        let n = 1, name = `${base} (rotated).png`;
-        while (ch.some(x => x.name === name)) name = `${base} (rotated ${++n}).png`;
-        ch.push({ name, type: 'file', content: png, mtime: clockNow() });
-        P.cur = { dir, name };
-      } else {
-        const hit = ch.find(x => x.name === f.name);
-        if (hit) { hit.content = png; hit.mtime = clockNow(); }
-      }
-    }));
-    phBitmapCache.clear();          // ảnh đã đổi ⇒ bỏ cache cũ (nếu không sẽ hiện bản cũ)
-    P.rot = 0; P.zoom = null; P.pan = { x: 0, y: 0 };
-    uiSet('phState', { cur: P.cur });
-    refreshFilesWin();
-    const w = windows.get(winOfApp('photos'));
-    if (w) renderPhotos(w.el.querySelector('.app-body'), store.get());
-  };
-  img.src = bm.url;
-  return true;
+    canvas.width = swap ? img.height : img.width;
+    canvas.height = swap ? img.width : img.height;
+    const ctx = canvas.getContext('2d');
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    ctx.rotate(rot * Math.PI / 180);
+    ctx.drawImage(img, -img.width / 2, -img.height / 2);
+  });
 }
 // ═══ seam DUY NHẤT cho registry openFile (mirror ADR-8/14) ═══
-function phOpenExternal(dir, name) {
-  const P = phS();                       // instance MRU-newest (hoặc phState0 khi chưa có cửa sổ)
-  P.cur = { dir, name };
+function phOpenExternal(dir, name, winId) {
+  const id = winId || winOfApp('photos') || 'photos';
+  launch(id);
+  const w = windows.get(id);
+  if (!w) return;
+  const P = photosStateOf(id);
+  const ref = fsFileRef(dir, name);
+  if (ref.id && P.cur?.id === ref.id && P.view === 'viewer') return;
+  P.cur = ref;
   P.view = 'viewer';
-  phResetView(P); phStopSlide(P);
-  uiSet('phState', { cur: P.cur });
-  launch('photos');
-  const w = windows.get(winOfApp('photos'));
-  if (w) renderAppBody('photos', w.el.querySelector('.app-body'));
+  phResetView(P); phCropReset(P); phStopSlide(P);
+  phPersistSessions();
+  renderAppBody(id, w.el.querySelector('.app-body'));
 }
 function renderPhotos(el, s) {
   // ADR-57 Phase 7c: state của CHÍNH cửa sổ này (Phase 7c vẫn chia sẻ container ⇒ hành vi y hệt)
-  const P = photosStateOf(winIdOfEl(el));
   if (!_phHydrated) {
     _phHydrated = true;
-    const st = uiGet('phState', null);
-    if (st && st.cur) { P.cur = st.cur; P.view = 'viewer'; }
+    phRestoreSession(phState0, uiGet('phState', null));
+    const drafts = uiGet('phDrafts', []);
+    if (Array.isArray(drafts)) phRecovered.push(...drafts);
   }
+  const P = photosStateOf(winIdOfEl(el));
   if (P.view === 'viewer' && !phFindCur(P)) { P.view = 'gallery'; P.cur = null; phStopSlide(P); }
   // ─────────── GALLERY (collection = Pictures, như MS Photos) ───────────
   if (P.view === 'gallery') {
     phStopSlide(P);
     const pics = phCollection();
     el.innerHTML = `<div class="photos">
-      <div class="ph-head"><b>All photos</b><span style="color:#8a95a3;font-size:11.5px;margin-left:8px">Pictures · ${pics.length} item${pics.length === 1 ? '' : 's'}</span></div>
+      <div class="ph-head"><b>All photos</b><span style="color:var(--app-muted);font-size:11.5px;margin-left:8px">Pictures · ${pics.length} item${pics.length === 1 ? '' : 's'}</span></div>
       <div class="ph-grid">
         ${pics.length ? pics.map(p => {
           const bm = phBitmap(p.name, p.content);
@@ -11231,14 +11419,14 @@ function renderPhotos(el, s) {
               title="${escT(p.name)} — ${escT(fsDisplayPath(p.__dir || 'Pictures'))}">
             <img class="ph-thumb-img" src="${bm.url}" draggable="false">
             <span>${esc(p.name)}</span></div>`;
-        }).join('') : '<p style="color:#8a95a3;padding:8px">No photos yet — drag an image onto the desktop or capture one with the Snipping Tool.</p>'}
+        }).join('') : '<p style="color:var(--app-muted);padding:8px">No photos yet — drag an image onto the desktop or capture one with the Snipping Tool.</p>'}
       </div></div>`;
     el.querySelectorAll('[data-ph]').forEach(x => {
       x.onclick = () => {
         audio.click();
-        P.cur = { dir: x.dataset.phdir || 'Pictures', name: x.dataset.ph };
-        P.view = 'viewer'; phResetView(P);
-        uiSet('phState', { cur: P.cur });
+        P.cur = fsFileRef(x.dataset.phdir || 'Pictures', x.dataset.ph);
+        P.view = 'viewer'; phResetView(P); phCropReset(P);
+        phPersistSessions();
         renderPhotos(el, store.get());
       };
     });
@@ -11247,13 +11435,13 @@ function renderPhotos(el, s) {
   // ─────────── VIEWER ───────────
   const f = phFindCur(P);
   const siblings = phListIn(P.cur.dir);
-  const idx = siblings.findIndex(x => x.name === P.cur.name);
+  const idx = siblings.indexOf(documentLocation(P.cur)?.file);
   const bm = phBitmap(f.name, f.content);
   el.innerHTML = `<div class="photos ph-viewer-root">
     <div class="ph-tool">
       <button data-phc="back" title="All photos">${fi('arrowL', 15)}</button>
       <span class="ph-fname">${esc(f.name)}</span>
-      <span class="ph-idx">${idx + 1}/${siblings.length}</span>
+      <span class="ph-idx">${idx < 0 ? 'Missing file' : (idx + 1) + '/' + siblings.length}</span>
       <span style="flex:1"></span>
       <button data-phc="zo" title="Zoom out (−)">−</button>
       <span class="ph-zoomlbl" id="phZoomLbl"></span>
@@ -11298,18 +11486,33 @@ function renderPhotos(el, s) {
   // filmstrip: bấm một ô = nhảy thẳng tới ảnh đó (đúng Photos của Windows)
   el.querySelectorAll('[data-phfilm]').forEach(btn => btn.onclick = () => {
     audio.click();
-    P.cur = { dir: P.cur.dir, name: btn.dataset.phfilm };
+    P.cur = fsFileRef(P.cur.dir, btn.dataset.phfilm);
     phResetView(P); phCropReset(P);
+    phPersistSessions();
     renderAppBody('photos', el);
   });
   const filmEl = el.querySelector('#phFilm');
   if (filmEl) filmEl.querySelector('.ph-film-i.act')?.scrollIntoView({ block: 'nearest', inline: 'center' });
   const img = el.querySelector('#phImg');
+  const showCropBounds = () => {
+    const layer = el.querySelector('#phCropLayer');
+    if (!layer || !img.naturalWidth || !img.naturalHeight) return;
+    const rect = layer.querySelector('.ph-croprect');
+    const r = P.cropRect;
+    rect.hidden = !r;
+    if (!r) return;
+    const imageBox = img.getBoundingClientRect();
+    const layerBox = layer.getBoundingClientRect();
+    const sx = imageBox.width / img.naturalWidth, sy = imageBox.height / img.naturalHeight;
+    rect.style.cssText = `left:${imageBox.left - layerBox.left + r.x * sx}px;top:${imageBox.top - layerBox.top + r.y * sy}px;
+      width:${r.w * sx}px;height:${r.h * sy}px`;
+  };
   const applyT = () => {
     const z = P.zoom ?? P.fitZ;
     img.style.transform = `translate(${P.pan.x}px,${P.pan.y}px) rotate(${P.rot}deg) scale(${z})`;
     const zl = el.querySelector('#phZoomLbl');
     if (zl) zl.textContent = Math.round(z * 100) + '%';
+    showCropBounds();
   };
   // ADR-50: nút Save/Save-a-copy chỉ bật khi ảnh ĐANG xoay — rot* không re-render toàn app
   // nên phải đồng bộ trạng thái disabled tại chỗ.
@@ -11356,6 +11559,8 @@ function renderPhotos(el, s) {
       const cw = Math.max(0, Math.min(sx + sw, imgEl.naturalWidth) - cx);
       const chh = Math.max(0, Math.min(sy + sh, imgEl.naturalHeight) - cy);
       P.cropRect = (cw >= 2 && chh >= 2) ? { x: cx, y: cy, w: cw, h: chh } : null;
+      showCropBounds();
+      phPersistSessions();
       // bật/tắt nút Apply tại chỗ (không re-render để giữ khung chọn đang hiện)
       ['cropapply', 'cropcopy'].forEach(k => {
         const bEl = el.querySelector(`[data-phc="${k}"]`);
@@ -11387,9 +11592,9 @@ function renderPhotos(el, s) {
     if (siblings.length < 2) return;
     phStopSlide(P);
     const ni = (idx + dirn + siblings.length) % siblings.length;
-    P.cur = { dir: P.cur.dir, name: siblings[ni].name };
-    phResetView(P);
-    uiSet('phState', { cur: P.cur });
+    P.cur = fsFileRef(P.cur.dir, siblings[ni].name);
+    phResetView(P); phCropReset(P);
+    phPersistSessions();
     rerender();
   };
   const setZoom = (z, cx, cy) => {
@@ -11406,7 +11611,7 @@ function renderPhotos(el, s) {
     applyT();
   };
   const cmds = {
-    back: () => { P.view = 'gallery'; phStopSlide(P); uiSet('phState', { cur: null }); rerender(); },
+    back: () => { P.view = 'gallery'; phStopSlide(P); phPersistSessions(); rerender(); },
     prev: () => nav(-1), next: () => nav(1),
     zi: () => setZoom((P.zoom ?? P.fitZ) * 1.25), zo: () => setZoom((P.zoom ?? P.fitZ) / 1.25),
     fit: () => { P.zoom = null; P.pan = { x: 0, y: 0 }; computeFit(); },
@@ -11414,16 +11619,16 @@ function renderPhotos(el, s) {
     // ADR-50: nướng góc xoay vào ẢNH THẬT rồi ghi xuống fs (trước đây xoay chỉ là view-state,
     // đóng ảnh là mất). Dùng chính bitmap đang hiển thị nên WYSIWYG.
     // ADR-53: crop
-    crop: () => { P.cropOn = !P.cropOn; P.cropRect = null; rerender(); },
+    crop: () => { P.cropOn = !P.cropOn; P.cropRect = null; phPersistSessions(); rerender(); },
     cropapply: () => phCommitCrop(false, P),
     cropcopy: () => phCommitCrop(true, P),
-    cropcancel: () => { phCropReset(P); rerender(); },
+    cropcancel: () => { phCropReset(P); phPersistSessions(); rerender(); },
     save: () => phCommitRotation(false, P),
     savecopy: () => phCommitRotation(true, P),
     fliph: () => phCommitFlip('h', P),
     flipv: () => phCommitFlip('v', P),
-    rotl: () => { P.rot = (P.rot + 270) % 360; P.zoom = null; P.pan = { x: 0, y: 0 }; computeFit(); syncSaveBtns(); },
-    rotr: () => { P.rot = (P.rot + 90) % 360; P.zoom = null; P.pan = { x: 0, y: 0 }; computeFit(); syncSaveBtns(); },
+    rotl: () => { P.rot = (P.rot + 270) % 360; P.zoom = null; P.pan = { x: 0, y: 0 }; computeFit(); syncSaveBtns(); phPersistSessions(); },
+    rotr: () => { P.rot = (P.rot + 90) % 360; P.zoom = null; P.pan = { x: 0, y: 0 }; computeFit(); syncSaveBtns(); phPersistSessions(); },
     slide: () => {
       if (P.slide) { phStopSlide(P); rerender(); return; }
       if (siblings.length < 2) return;
@@ -11433,44 +11638,45 @@ function renderPhotos(el, s) {
         const sibs = phListIn(P.cur.dir);
         if (sibs.length < 2) { phStopSlide(P); return; }
         const i2 = sibs.findIndex(x => x.name === P.cur.name);
-        P.cur = { dir: P.cur.dir, name: sibs[(i2 + 1) % sibs.length].name };
-        phResetView(P);
-        uiSet('phState', { cur: P.cur });
+        P.cur = fsFileRef(P.cur.dir, sibs[(i2 + 1) % sibs.length].name);
+        phResetView(P); phCropReset(P);
+        phPersistSessions();
         renderPhotos(w.el.querySelector('.app-body'), store.get());
       }, 3000);
       rerender();
     },
     ren: async () => {
+      const ref = P.cur;
+      if (!documentLocation(ref)) return;
       const res = await w11Dialog({ title: 'Rename', icon: 'rename',
         body: 'New name:', input: { value: f.name, select: 'stem' },
         buttons: [{ label: 'Rename', primary: true, value: 'ok' }, { label: 'Cancel', value: 'cancel' }] });
       if (res.value !== 'ok') return;
+      const target = P.cur === ref && documentLocation(ref);
+      if (!target) return;
       const nv = (res.input || '').trim();
       const err = validateRename(nv);
       if (err) { await w11Dialog({ title: 'Rename', icon: 'rename', body: esc(err), buttons: [{ label: 'OK', primary: true, value: 'ok' }] }); return; }
-      if (nv !== f.name && fsList(store.get().fs, P.cur.dir).some(x => x.name === nv)) {
+      if (nv === target.file.name) return;
+      if (fsList(store.get().fs, target.dir).some(x => x.name === nv)) {
         await w11Dialog({ title: 'Rename', icon: 'rename', body: `A file named "<b>${esc(nv)}</b>" already exists.`, buttons: [{ label: 'OK', primary: true, value: 'ok' }] });
         return;
       }
-      // ADR-16: set P.cur TRƯỚC store.set — subscribe live-refresh chạy renderPhotos ngay
-      // trong store.set; nếu P.cur còn tên cũ thì guard sẽ null nó (crash đã đo được)
-      const rdir = P.cur.dir;
-      P.cur = { dir: rdir, name: nv };
-      uiSet('phState', { cur: P.cur });
-      store.set(st => withDir(st, rdir, ch => { const x = ch.find(y => y.name === f.name); if (x) { x.name = nv; x.mtime = Date.now(); } }));
-      rerender();
+      store.set(() => { target.file.name = nv; target.file.mtime = Date.now(); });
+      phPersistSessions();
     },
     print: () => prtPrintDialog({ title: P.cur.name, text: `[Image] ${P.cur.name}`, dir: P.cur.dir }),
     setbg: () => { persSetPicture(P.cur.dir, P.cur.name); audio.click(); },
     folder: () => { navTo(P.cur.dir); launch('files'); },
     del: () => {
+      if (!documentLocation(P.cur)) return;
       const dir0 = P.cur.dir, nm = f.name;
       // ADR-16: chọn ảnh kế + set P.cur TRƯỚC store.set (tránh race với live-refresh subscribe)
       const restAfter = siblings.filter(x => x.name !== nm);
-      if (restAfter.length) { P.cur = { dir: dir0, name: restAfter[Math.min(idx, restAfter.length - 1)].name }; }
+      if (restAfter.length) { P.cur = fsFileRef(dir0, restAfter[Math.min(idx, restAfter.length - 1)].name); }
       else { P.view = 'gallery'; P.cur = null; }
       phResetView(P);
-      uiSet('phState', { cur: P.view === 'viewer' ? P.cur : null });
+      phPersistSessions();
       rbDelete([{ name: nm, dir: dir0 }], { silent: true });   // ADR-20: qua pipeline, không dialog (app-internal)
       rerender();
     },
@@ -11557,7 +11763,7 @@ function renderSettings(el, s, d) {
   const tg = uiGet('settingsToggles', { notifications: true, nightlight: false, transparency: true, animations: true });
   const toggle = (key, label, sub) => `
     <div class="set-card set-toggle">
-      <div style="flex:1"><b>${label}</b>${sub ? `<div style="font-size:11px;color:#7c8794">${sub}</div>` : ''}</div>
+      <div style="flex:1"><b>${label}</b>${sub ? `<div style="font-size:11px;color:var(--app-muted)">${sub}</div>` : ''}</div>
       <button class="w11-switch ${tg[key] ? 'on' : ''}" data-tg="${key}"><span class="knob"></span></button>
     </div>`;
   const userName = uiGet('userName', 'user');
@@ -11578,7 +11784,7 @@ function renderSettings(el, s, d) {
           <div class="set-hero-sub">Windows 11 Pro · Version 24H2 (Build 26100)</div></div>
       </div>
       <div class="set-card set-toggle"><div style="flex:1"><b>Local Disk (C:)</b>
-        <div style="font-size:11px;color:#7c8794">${gb(dC.free)} free of ${gb(dC.total)}</div>
+        <div style="font-size:11px;color:var(--app-muted)">${gb(dC.free)} free of ${gb(dC.total)}</div>
         <div class="tm-bar" style="margin-top:6px"><i style="width:${usedPct}%"></i></div></div>
         <button class="tm-btn" data-sysgo="storage">Storage settings</button></div>
       <div class="set-card"><b>Device name</b> ${esc(deviceName)}</div>
@@ -11586,20 +11792,20 @@ function renderSettings(el, s, d) {
       ${toggle('notifications', 'Notifications', 'Get notifications from apps and other senders')}
       ${toggle('nightlight', 'Night light', 'Use warmer colors to help block blue light')}
       <div class="set-card set-toggle"><div style="flex:1"><b>24-hour time</b>
-        <div style="font-size:11px;color:#7c8794">Taskbar clock and timestamps use 24-hour format</div></div>
+        <div style="font-size:11px;color:var(--app-muted)">Taskbar clock and timestamps use 24-hour format</div></div>
         <button class="w11-switch ${clockGet().format24 === true ? 'on' : ''}" id="setClk24"><span class="knob"></span></button></div>`;
     },
     sound: () => `<h3>Sound</h3>
-      <div class="set-card set-toggle"><span style="color:${au28.muted ? '#8a95a3' : '#0067c0'}">${fi('volume', 18)}</span>
+      <div class="set-card set-toggle"><span style="color:${au28.muted ? 'var(--app-muted)' : 'var(--app-link)'}">${fi('volume', 18)}</span>
         <div style="flex:1"><b>Output device</b>
-          <div style="font-size:11px;color:#7c8794">${esc(au28.device)} — Default device</div></div>
+          <div style="font-size:11px;color:var(--app-muted)">${esc(au28.device)} — Default device</div></div>
         <button class="w11-switch ${au28.muted ? '' : 'on'}" id="setMute" title="${au28.muted ? 'Unmute' : 'Mute'}"><span class="knob"></span></button></div>
       <div class="set-card set-toggle"><div style="flex:1"><b>Volume</b>
-        <div style="font-size:11px;color:#7c8794">Master volume — same control as Quick Settings</div></div>
+        <div style="font-size:11px;color:var(--app-muted)">Master volume — same control as Quick Settings</div></div>
         <input type="range" id="setVol" min="0" max="100" value="${vol}" style="width:160px">
         <span id="setVolVal" style="width:34px;text-align:right;font-size:12px">${vol}%</span></div>
       <div class="set-card" style="display:block"><b>Output levels</b>
-        <div style="font-size:11px;color:#7c8794;margin:4px 0 8px">Per-app volume mixer</div>
+        <div style="font-size:11px;color:var(--app-muted);margin:4px 0 8px">Per-app volume mixer</div>
         ${(() => {
           const mix = [...windows.keys()].map(w => appOfWin(w)).filter((v, i, a) => v && a.indexOf(v) === i);
           const rows = mix.length ? mix : ['system'];
@@ -11613,20 +11819,20 @@ function renderSettings(el, s, d) {
           }).join('');
         })()}</div>
       <div class="set-card set-toggle"><div style="flex:1"><b>Input device</b>
-        <div style="font-size:11px;color:#7c8794">Microphone Array (Realtek Audio) — Default</div></div>
-        <span style="font-size:11.5px;color:#107c41">Ready</span></div>
+        <div style="font-size:11px;color:var(--app-muted)">Microphone Array (Realtek Audio) — Default</div></div>
+        <span style="font-size:11.5px;color:var(--app-good)">Ready</span></div>
       <div class="set-card set-toggle"><div style="flex:1"><b>Mono audio</b>
-        <div style="font-size:11px;color:#7c8794">Combine left and right channels into one</div></div>
+        <div style="font-size:11px;color:var(--app-muted)">Combine left and right channels into one</div></div>
         <button class="w11-switch ${uiGet('sndMono', false) ? 'on' : ''}" id="setMono"><span class="knob"></span></button></div>
       <div class="set-card"><b>More sound settings</b>
-        <span style="color:#7c8794;font-size:11.5px">2 output devices · 1 input device · 48 000 Hz, 24-bit</span></div>`,
+        <span style="color:var(--app-muted);font-size:11.5px">2 output devices · 1 input device · 48 000 Hz, 24-bit</span></div>`,
     network: () => { const net = netGet(); return `<h3>Network & internet</h3>
-      <div class="set-card"><span style="color:${s.ethernet.plugged && d.pcOnline ? '#107c41' : '#c42b1c'}">${fi('ethernet', 16)}</span>
+      <div class="set-card"><span style="color:${s.ethernet.plugged && d.pcOnline ? 'var(--app-good)' : 'var(--app-bad)'}">${fi('ethernet', 16)}</span>
         <b>Ethernet</b> ${s.ethernet.plugged ? (s.router.on ? 'Connected — 1 Gbps' : 'No internet (router off?)') : 'Cable unplugged'}</div>
-      <div class="set-card set-toggle"><span style="color:${net.wifiLinked ? '#107c41' : '#8a95a3'}">${fi('wifi', 16)}</span>
+      <div class="set-card set-toggle"><span style="color:${net.wifiLinked ? 'var(--app-good)' : 'var(--app-muted)'}">${fi('wifi', 16)}</span>
         <div style="flex:1"><b>Wi-Fi</b> ${net.wifiOn ? (net.wifiLinked ? esc(net.ssid) + ' — connected, secured' : 'On — not connected') : 'Off'}</div>
         <button class="w11-switch ${net.wifiOn ? 'on' : ''}" id="setWifiSw"><span class="knob"></span></button></div>
-      <div class="set-card"><span style="color:${s.router.on ? '#107c41' : '#8a95a3'}">${fi('wifi', 16)}</span>
+      <div class="set-card"><span style="color:${s.router.on ? 'var(--app-good)' : 'var(--app-muted)'}">${fi('wifi', 16)}</span>
         <b>Router "StudyRoom"</b> ${s.router.on ? 'Broadcasting Wi-Fi · 2.4 GHz + 5 GHz' : 'Off — switch the router on at the desk'}</div>
       <div class="set-card" style="display:block"><b>Properties</b>
         <div class="net-props">
@@ -11642,7 +11848,7 @@ function renderSettings(el, s, d) {
             `<div class="net-prop"><span>${k}</span><b>${esc(v)}</b></div>`).join('')}
         </div></div>
       <div class="set-card" style="display:block"><b>Data usage</b>
-        <div style="font-size:11px;color:#7c8794;margin:4px 0 8px">Last 30 days</div>
+        <div style="font-size:11px;color:var(--app-muted);margin:4px 0 8px">Last 30 days</div>
         ${(() => {
           const rows = [['Microsoft Edge', 4.82], ['System', 1.14], ['Windows Update', 0.73], ['Store', 0.21]];
           const max = rows[0][1];
@@ -11651,7 +11857,7 @@ function renderSettings(el, s, d) {
             <span class="snd-mix-v">${gb.toFixed(2)} GB</span></div>`).join('');
         })()}</div>
       <div class="set-card set-toggle"><div style="flex:1"><b>Metered connection</b>
-        <div style="font-size:11px;color:#7c8794">Limit background data on this network</div></div>
+        <div style="font-size:11px;color:var(--app-muted)">Limit background data on this network</div></div>
         <button class="w11-switch ${uiGet('netMetered', false) ? 'on' : ''}" id="setMetered"><span class="knob"></span></button></div>`; },
     personal: () => {
       // ADR-23: ĐỌC persGet, GHI persSet — Settings không giữ state riêng
@@ -11666,7 +11872,7 @@ function renderSettings(el, s, d) {
       const thMode = themeGet().mode;
       return `<h3>Personalization</h3>
       <div class="set-card set-toggle"><div style="flex:1"><b>Choose your mode</b>
-        <div style="font-size:11px;color:#7c8794">Change the colors that appear in Windows and your apps</div></div>
+        <div style="font-size:11px;color:var(--app-muted)">Change the colors that appear in Windows and your apps</div></div>
         <select id="persThMode" class="pers-mode-sel">
           <option value="light" ${thMode === 'light' ? 'selected' : ''}>Light</option>
           <option value="dark" ${thMode === 'dark' ? 'selected' : ''}>Dark</option>
@@ -11677,7 +11883,7 @@ function renderSettings(el, s, d) {
           <div class="th-item ${p.bgMode === 'picture' && p.picture.kind === 'preset' && p.picture.id === t.wp && p.accent === t.accent ? 'sel' : ''}" data-th="${t.id}" title="${escT(t.label)}">
             <div class="wp-thumb wp-${t.wp}"><span class="th-dot" style="background:${t.accent}"></span></div><span>${esc(t.label)}</span></div>`).join('')}</div></div>
       <div class="set-card" style="display:block"><b>Personalize your background</b>
-        <div class="pers-mode-row"><span style="color:#7c8794;font-size:12px">Background</span>
+        <div class="pers-mode-row"><span style="color:var(--app-muted);font-size:12px">Background</span>
           <select id="persBgMode">
             <option value="picture" ${p.bgMode === 'picture' ? 'selected' : ''}>Picture</option>
             <option value="solid" ${p.bgMode === 'solid' ? 'selected' : ''}>Solid color</option>
@@ -11695,32 +11901,32 @@ function renderSettings(el, s, d) {
                   return `<div class="wp-item" data-wpfile="${escT(r.name)}" data-wpdir="${escT(r.dir)}" title="${escT(r.name)}">
                     <div class="wp-thumb" style="background:#0a1828 center/cover no-repeat url('${phBitmap(f.name, f.content).url}')"></div>
                     <span>${esc(r.name)}</span></div>`; })();
-            return `<div style="font-size:11.5px;color:#7c8794;margin:8px 0 4px">Recent images</div>
+            return `<div style="font-size:11.5px;color:var(--app-muted);margin:8px 0 4px">Recent images</div>
               <div class="wp-grid">${rec.map(cell).join('')}</div>`;
           })()}
-          <div style="font-size:11.5px;color:#7c8794;margin:10px 0 4px">Windows backgrounds — current: <b>${esc(picLabel)}</b></div>
+          <div style="font-size:11.5px;color:var(--app-muted);margin:10px 0 4px">Windows backgrounds — current: <b>${esc(picLabel)}</b></div>
           <div class="wp-grid">${WPS.map(([id, label]) => `
             <div class="wp-item ${p.picture.kind === 'preset' && p.picture.id === id ? 'sel' : ''}" data-wp="${id}" title="${label}">
               <div class="wp-thumb wp-${id}"></div><span>${label}</span></div>`).join('')}</div>
-          <div style="font-size:11.5px;color:#7c8794;margin:10px 0 4px">Your photos</div>
+          <div style="font-size:11.5px;color:var(--app-muted);margin:10px 0 4px">Your photos</div>
           ${myPics.length ? `<div class="wp-grid">${myPics.map(({ dir: d0, f }) => `
             <div class="wp-item ${p.picture.kind === 'file' && p.picture.name === f.name && p.picture.dir === d0 ? 'sel' : ''}"
                  data-wpfile="${escT(f.name)}" data-wpdir="${escT(d0)}" title="${escT(fsDisplayPath(d0) + '\\' + f.name)}">
               <div class="wp-thumb" style="background:#0a1828 center/cover no-repeat url('${phBitmap(f.name, f.content).url}')"></div>
               <span>${esc(f.name)}</span></div>`).join('')}</div>`
-            : `<div style="font-size:11.5px;color:#98a3b0;padding:6px 0">No pictures yet — drag an image onto the desktop, or save one from Paint.</div>`}
-          <div class="pers-mode-row" style="margin-top:8px"><span style="color:#7c8794;font-size:12px">Choose a fit for your desktop image</span>
+            : `<div style="font-size:11.5px;color:var(--app-muted);padding:6px 0">No pictures yet — drag an image onto the desktop, or save one from Paint.</div>`}
+          <div class="pers-mode-row" style="margin-top:8px"><span style="color:var(--app-muted);font-size:12px">Choose a fit for your desktop image</span>
             <select id="persFit">${['fill', 'fit', 'stretch', 'center', 'tile'].map(ft => `
               <option value="${ft}" ${p.fit === ft ? 'selected' : ''}>${ft[0].toUpperCase() + ft.slice(1)}</option>`).join('')}</select></div>`
         : p.bgMode === 'solid' ? `
-          <div style="font-size:11.5px;color:#7c8794;margin:8px 0 4px">Choose your background color</div>
+          <div style="font-size:11.5px;color:var(--app-muted);margin:8px 0 4px">Choose your background color</div>
           <div class="ac-row">${PERS_SOLIDS.map(c => `
             <button class="ac-sw ${p.solid === c ? 'sel' : ''}" data-solid="${c}" style="background:${c}"></button>`).join('')}</div>`
         : `
-          <div class="pers-mode-row" style="margin-top:8px"><span style="color:#7c8794;font-size:12px">Change picture every</span>
+          <div class="pers-mode-row" style="margin-top:8px"><span style="color:var(--app-muted);font-size:12px">Change picture every</span>
             <select id="persSlideInt">${[[1, '1 minute'], [10, '10 minutes'], [30, '30 minutes'], [60, '1 hour']].map(([v, l]) => `
               <option value="${v}" ${p.slideshow.intervalMin === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-          <div style="font-size:11.5px;color:#7c8794;margin-top:6px">Album: <b>Pictures</b> (${phListIn(p.slideshow.dir || 'Pictures').length} images)</div>`}
+          <div style="font-size:11.5px;color:var(--app-muted);margin-top:6px">Album: <b>Pictures</b> (${phListIn(p.slideshow.dir || 'Pictures').length} images)</div>`}
       </div>
       <div class="set-card" style="display:block"><b>Accent color</b>
         <div class="ac-row">${ACCENTS.map(c => `
@@ -11739,12 +11945,12 @@ function renderSettings(el, s, d) {
       <div class="set-sub">Installed apps (${Object.keys(APPS).filter(appInstalled).length})</div>
       ${Object.entries(APPS).filter(([id]) => appInstalled(id)).map(([id, a]) => `
         <div class="set-card set-appline"><span class="nm">${appIcon(id, 18)} <b>${esc(a.name)}</b></span>
-          <span style="color:#7c8794;font-size:11.5px">${esc(a.exe)}.exe · Microsoft Corporation</span>
+          <span style="color:var(--app-muted);font-size:11.5px">${esc(a.exe)}.exe · Microsoft Corporation</span>
           <button class="tm-btn" data-uninst="${id}" style="margin-left:auto">Uninstall</button></div>`).join('')}
       ${uninstalledList().length ? `<div class="set-sub" style="margin-top:14px">Uninstalled</div>
         ${uninstalledList().map(id => `
           <div class="set-card set-appline"><span class="nm">${appIcon(id, 18)} <b>${esc(APPS[id].name)}</b></span>
-            <span style="color:#7c8794;font-size:11.5px">Removed from this PC</span>
+            <span style="color:var(--app-muted);font-size:11.5px">Removed from this PC</span>
             <button class="tm-btn" data-reinst="${id}" style="margin-left:auto">Reinstall</button></div>`).join('')}` : ''}
       <div class="set-sub" style="margin-top:14px">Default apps (by file type)</div>
       <div class="set-card set-extfind"><span>${fi('search', 13)}</span>
@@ -11758,30 +11964,30 @@ function renderSettings(el, s, d) {
           <span class="ext-def">${did ? `${appIcon(did, 16)} ${esc(appAssocName(did))}` : '<i>None</i>'}
             ${isOv ? `<button class="tm-btn ext-reset" data-extreset="${x}" title="Reset to default">${fi('undo', 12)}</button>` : ''}
             ${fi('chevR', 11)}</span></div>`; }).join('')
-      : '<div class="set-card" style="color:#7c8794">No file types match your search.</div>'}
+      : '<div class="set-card" style="color:var(--app-muted)">No file types match your search.</div>'}
       <div class="set-card set-toggle" style="margin-top:8px"><div style="flex:1"><b>Reset all default apps</b>
-        <div style="font-size:11px;color:#7c8794">${nOv ? nOv + ' file type' + (nOv === 1 ? '' : 's') + ' customized' : 'All file types use recommended defaults'}</div></div>
+        <div style="font-size:11px;color:var(--app-muted)">${nOv ? nOv + ' file type' + (nOv === 1 ? '' : 's') + ' customized' : 'All file types use recommended defaults'}</div></div>
         <button class="tm-btn" id="setAssocReset" ${nOv ? '' : 'disabled'}>Reset</button></div>`;
     },
     accounts: () => `<h3>Accounts</h3>
       <div class="set-card set-toggle"><div class="set-avatar">${esc(userName[0].toUpperCase())}</div>
-        <div style="flex:1"><b>${esc(userName)}</b><div style="font-size:11px;color:#7c8794">Local account · Administrator</div></div>
+        <div style="flex:1"><b>${esc(userName)}</b><div style="font-size:11px;color:var(--app-muted)">Local account · Administrator</div></div>
         <button class="tm-btn" id="setRenameUser">Change name</button></div>
       <div class="set-card" style="display:block"><b>Sign-in options</b>
-        <div style="font-size:11px;color:#7c8794;margin:4px 0 8px">Ways to sign in to this device</div>
+        <div style="font-size:11px;color:var(--app-muted);margin:4px 0 8px">Ways to sign in to this device</div>
         <div class="net-props">
           ${[['Windows Hello Face', 'Not available — no compatible camera', false],
              ['Windows Hello Fingerprint', 'Not available — no fingerprint reader', false],
              ['PIN (Windows Hello)', 'Not set up', false],
              ['Password', 'Not set — this account signs in automatically', false],
              ['Picture password', 'Not set up', false]].map(([k, v]) =>
-            `<div class="net-prop"><span>${k}</span><b style="color:#7c8794;font-weight:400">${esc(v)}</b></div>`).join('')}
+            `<div class="net-prop"><span>${k}</span><b style="color:var(--app-muted);font-weight:400">${esc(v)}</b></div>`).join('')}
         </div></div>
       <div class="set-card set-toggle"><div style="flex:1"><b>Dynamic lock</b>
-        <div style="font-size:11px;color:#7c8794">Lock the device when you step away</div></div>
+        <div style="font-size:11px;color:var(--app-muted)">Lock the device when you step away</div></div>
         <button class="w11-switch ${uiGet('accDynLock', false) ? 'on' : ''}" id="setDynLock"><span class="knob"></span></button></div>
       <div class="set-card" style="display:block"><b>Storage used by this account</b>
-        <div style="font-size:11px;color:#7c8794;margin:4px 0 8px">Files in your user profile</div>
+        <div style="font-size:11px;color:var(--app-muted);margin:4px 0 8px">Files in your user profile</div>
         ${(() => {
           const dirs = ['Desktop', 'Documents', 'Downloads', 'Pictures', 'Videos', 'Music'];
           const sizeOf = d0 => (fsList(store.get().fs, d0) || []).reduce((n, f) => n + entrySizeOf(f), 0);
@@ -11792,7 +11998,7 @@ function renderSettings(el, s, d) {
             <span class="snd-mix-v">${esc(fmtBytes(bts))}</span></div>`).join('');
         })()}</div>
       <div class="set-card"><b>Email & accounts</b>
-        <span style="color:#7c8794;font-size:11.5px">No Microsoft account linked — this PC uses a local account</span></div>`,
+        <span style="color:var(--app-muted);font-size:11.5px">No Microsoft account linked — this PC uses a local account</span></div>`,
     // ADR-37: đọc printer từ service ADR-36 (PRINTERS/prtDefault/prtQueueGet) — không state riêng
     printers: () => {
       const def = prtDefault();
@@ -11807,21 +12013,21 @@ function renderSettings(el, s, d) {
       return `<h3>Printers &amp; scanners</h3>
       ${PRINTERS.map(pr => `
         <div class="set-card set-toggle" data-prtcard="${pr.id}">
-          <span style="color:#7c8794">${fi('file', 16)}</span>
+          <span style="color:var(--app-muted)">${fi('file', 16)}</span>
           <div style="flex:1"><b>${esc(pr.name)}</b>
-            <div style="font-size:11px;color:#7c8794">${esc(pr.desc)}${pr.id === def ? ' · Default' : ''}</div></div>
+            <div style="font-size:11px;color:var(--app-muted)">${esc(pr.desc)}${pr.id === def ? ' · Default' : ''}</div></div>
           ${pr.id === def
             ? '<span class="prt-badge">Default</span>'
             : `<button class="tm-btn" data-prtdef="${pr.id}">Set as default</button>`}
         </div>`).join('')}
       <div class="set-card set-toggle"><div style="flex:1"><b>Let Windows manage my default printer</b>
-        <div style="font-size:11px;color:#7c8794">Off — the printer chosen above stays default</div></div>
+        <div style="font-size:11px;color:var(--app-muted)">Off — the printer chosen above stays default</div></div>
         <button class="w11-switch" id="prtAutoDef" disabled><span class="knob"></span></button></div>
       <h3 style="margin-top:14px">Print queue</h3>
       <div class="set-card prt-qcard">
         ${q.length ? `<div class="prt-qlist">${q.map(jobRow).join('')}</div>
           <button class="tm-btn" id="prtClearQ" style="margin-top:8px">Clear queue</button>`
-        : '<span style="font-size:11.5px;color:#7c8794">The print queue is empty. Printed documents appear here.</span>'}
+        : '<span style="font-size:11.5px;color:var(--app-muted)">The print queue is empty. Printed documents appear here.</span>'}
       </div>`;
     },
     // ═══ ADR-59: Accessibility ═══
@@ -11830,23 +12036,23 @@ function renderSettings(el, s, d) {
       return `<h3>Accessibility</h3>
       <h3 style="margin-top:4px">Vision</h3>
       <div class="set-card set-toggle"><div style="flex:1"><b>Text size</b>
-        <div style="font-size:11px;color:#7c8794">Make text bigger across the shell and apps</div></div>
+        <div style="font-size:11px;color:var(--app-muted)">Make text bigger across the shell and apps</div></div>
         <input type="range" id="setTxtScale" min="100" max="200" step="25" value="${a.textScale}" style="width:160px">
         <span id="setTxtScaleVal" style="width:44px;text-align:right;font-size:12px">${a.textScale}%</span></div>
       <div class="set-card"><b>Sample text</b>
         <div class="set-card" style="margin-top:6px" id="setTxtSample">The quick brown fox jumps over the lazy dog</div></div>
       <div class="set-card set-toggle"><div style="flex:1"><b>High contrast</b>
-        <div style="font-size:11px;color:#7c8794">Black background with yellow text and strong borders</div></div>
+        <div style="font-size:11px;color:var(--app-muted)">Black background with yellow text and strong borders</div></div>
         <button class="w11-switch ${a.highContrast ? 'on' : ''}" id="setHC"><span class="knob"></span></button></div>
       <h3 style="margin-top:14px">Interaction</h3>
       <div class="set-card set-toggle"><div style="flex:1"><b>Large mouse pointer</b>
-        <div style="font-size:11px;color:#7c8794">Use an oversized pointer that is easier to track</div></div>
+        <div style="font-size:11px;color:var(--app-muted)">Use an oversized pointer that is easier to track</div></div>
         <button class="w11-switch ${a.bigCursor ? 'on' : ''}" id="setCur"><span class="knob"></span></button></div>
       <div class="set-card set-toggle"><div style="flex:1"><b>Make focus easier to see</b>
-        <div style="font-size:11px;color:#7c8794">Thick outline on the keyboard-focused control</div></div>
+        <div style="font-size:11px;color:var(--app-muted)">Thick outline on the keyboard-focused control</div></div>
         <button class="w11-switch ${a.focusRing ? 'on' : ''}" id="setFocusRing"><span class="knob"></span></button></div>
       <div class="set-card set-toggle"><div style="flex:1"><b>Reduce motion</b>
-        <div style="font-size:11px;color:#7c8794">Turn off window and control animations</div></div>
+        <div style="font-size:11px;color:var(--app-muted)">Turn off window and control animations</div></div>
         <button class="w11-switch ${a.reduceMotion ? 'on' : ''}" id="setReduceMotion"><span class="knob"></span></button></div>`;
     },
     // ═══ ADR-58: Time & language — mặt điều khiển của ADR-30 ═══
@@ -11857,25 +12063,25 @@ function renderSettings(el, s, d) {
       const auto = ck.format24 === null;
       return `<h3>Time &amp; language</h3>
       <div class="set-card"><b>Current date and time</b>
-        <div style="font-size:11px;color:#7c8794" id="setClkNow">${esc(clockFormat(null, 'weekday-full'))} &middot; ${esc(clockFormat(null, 'time'))}</div></div>
+        <div style="font-size:11px;color:var(--app-muted)" id="setClkNow">${esc(clockFormat(null, 'weekday-full'))} &middot; ${esc(clockFormat(null, 'time'))}</div></div>
       <h3 style="margin-top:14px">Date &amp; time</h3>
       <div class="set-card set-toggle"><div style="flex:1"><b>Time zone</b>
-        <div style="font-size:11px;color:#7c8794">Affects every clock surface (tray, calendar, file times)</div></div>
+        <div style="font-size:11px;color:var(--app-muted)">Affects every clock surface (tray, calendar, file times)</div></div>
         <select id="setTz" style="max-width:260px">${TZ_LIST.map(t =>
           `<option value="${escT(t.id)}" ${t.id === tzId ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select></div>
       <div class="set-card set-toggle"><div style="flex:1"><b>Use 24-hour clock</b>
-        <div style="font-size:11px;color:#7c8794">${auto ? 'Following the region format' : (is24 ? '13:45' : '1:45 PM')}</div></div>
+        <div style="font-size:11px;color:var(--app-muted)">${auto ? 'Following the region format' : (is24 ? '13:45' : '1:45 PM')}</div></div>
         <button class="w11-switch ${is24 ? 'on' : ''}" id="setClk24"><span class="knob"></span></button></div>
       <div class="set-card set-toggle"><div style="flex:1"><b>Set clock format automatically</b>
-        <div style="font-size:11px;color:#7c8794">Let the region format decide 12- or 24-hour</div></div>
+        <div style="font-size:11px;color:var(--app-muted)">Let the region format decide 12- or 24-hour</div></div>
         <button class="w11-switch ${auto ? 'on' : ''}" id="setClkAuto"><span class="knob"></span></button></div>
       <h3 style="margin-top:14px">Language &amp; region</h3>
       <div class="set-card set-toggle"><div style="flex:1"><b>Regional format</b>
-        <div style="font-size:11px;color:#7c8794">Dates and times use this format</div></div>
+        <div style="font-size:11px;color:var(--app-muted)">Dates and times use this format</div></div>
         <select id="setLocale" style="max-width:260px">${LOCALE_LIST.map(l =>
           `<option value="${escT(l.id)}" ${(ck.locale || '') === l.id ? 'selected' : ''}>${esc(l.label)}</option>`).join('')}</select></div>
       <div class="set-card"><b>Format preview</b>
-        <div style="font-size:11px;color:#7c8794" id="setClkPrev">Short date: ${esc(clockFormat(null, 'date'))}
+        <div style="font-size:11px;color:var(--app-muted)" id="setClkPrev">Short date: ${esc(clockFormat(null, 'date'))}
           &middot; Long date: ${esc(clockFormat(null, 'weekday-full'))}
           &middot; Time: ${esc(clockFormat(null, 'time'))}</div></div>`;
     },
@@ -11903,26 +12109,26 @@ function renderSettings(el, s, d) {
       const maxB = Math.max(1, rows[0]?.b || 1);
       return `<h3>Storage</h3>
       <div class="set-card"><b>Local Disk (C:)</b>
-        <div style="font-size:11px;color:#7c8794;margin:4px 0 6px">${fmtBytes(dC.free)} free of ${fmtBytes(dC.total)}</div>
+        <div style="font-size:11px;color:var(--app-muted);margin:4px 0 6px">${fmtBytes(dC.free)} free of ${fmtBytes(dC.total)}</div>
         <div class="tm-bar"><i style="width:${pctOf(dC).toFixed(2)}%"></i></div></div>
       <div class="set-card"><b>Data (D:)</b>
-        <div style="font-size:11px;color:#7c8794;margin:4px 0 6px">${fmtBytes(dD.free)} free of ${fmtBytes(dD.total)}</div>
+        <div style="font-size:11px;color:var(--app-muted);margin:4px 0 6px">${fmtBytes(dD.free)} free of ${fmtBytes(dD.total)}</div>
         <div class="tm-bar"><i style="width:${pctOf(dD).toFixed(2)}%"></i></div></div>
       <h3 style="margin-top:14px">Storage used by folder</h3>
       ${rows.map(r => `
         <div class="set-card set-toggle" data-stgo="${escT(r.d)}" style="cursor:default">
           <div style="flex:1"><b>${esc(r.d === 'Trash' ? 'Recycle Bin' : r.d)}</b>
             <div class="tm-bar" style="margin-top:5px"><i style="width:${((r.b / maxB) * 100).toFixed(1)}%"></i></div></div>
-          <span style="font-size:12px;color:#5f6b78;min-width:74px;text-align:right">${fmt(r.b)}</span>
+          <span style="font-size:12px;color:var(--app-muted);min-width:74px;text-align:right">${fmt(r.b)}</span>
         </div>`).join('')}
       <h3 style="margin-top:14px">Cleanup recommendations</h3>
       <div class="set-card set-toggle"><div style="flex:1"><b>Recycle Bin</b>
-        <div style="font-size:11px;color:#7c8794">${dirList('Trash').length} item(s) · ${fmt(trash)}</div></div>
+        <div style="font-size:11px;color:var(--app-muted)">${dirList('Trash').length} item(s) · ${fmt(trash)}</div></div>
         <button class="tm-btn" id="stgEmptyBin" ${dirList('Trash').length ? '' : 'disabled'}>Empty now</button></div>`;
     },
     about: () => `<h3>About</h3>
       <div class="set-card set-toggle"><div style="flex:1"><b>${esc(deviceName)}</b>
-        <div style="font-size:11px;color:#7c8794">Device name</div></div>
+        <div style="font-size:11px;color:var(--app-muted)">Device name</div></div>
         <button class="tm-btn" id="setRenamePc">Rename this PC</button></div>
       <div class="set-card"><b>Processor</b> Intel Core i9-14900KS (24C/32T, up to 6.2 GHz)</div>
       <div class="set-card"><b>Installed RAM</b> 64.0 GB (DDR5-6400)</div>
@@ -11938,13 +12144,13 @@ function renderSettings(el, s, d) {
   el.innerHTML = `<div class="set">
     <div class="set-nav">
       <div class="set-user-mini"><div class="set-avatar sm">${esc(userName[0].toUpperCase())}</div>
-        <div><b>${esc(userName)}</b><div style="font-size:10.5px;color:#7c8794">Local account</div></div></div>
+        <div><b>${esc(userName)}</b><div style="font-size:10.5px;color:var(--app-muted)">Local account</div></div></div>
       <div class="set-find"><span>${fi('search', 12)}</span>
         <input id="setFind" placeholder="Find a setting" value="${escT(setQ)}"></div>
       ${hits ? `<div class="set-find-out">${hits.length
         ? hits.map(p0 => `<div class="set-nav-item" data-sp="${p0.id}">${fi(p0.icon, 15)} ${p0.label}
-            <small style="color:#7c8794;margin-left:auto">${esc(p0.sub.split(',')[0])}</small></div>`).join('')
-        : '<div style="padding:8px 12px;font-size:11.5px;color:#7c8794">No results found</div>'}</div>`
+            <small style="color:var(--app-muted);margin-left:auto">${esc(p0.sub.split(',')[0])}</small></div>`).join('')
+        : '<div style="padding:8px 12px;font-size:11.5px;color:var(--app-muted)">No results found</div>'}</div>`
       : SETTINGS_PAGES.map(p0 =>
         `<div class="set-nav-item ${sst.page === p0.id ? 'sel' : ''}" data-sp="${p0.id}" tabindex="0">${fi(p0.icon, 15)} ${p0.label}</div>`).join('')}
     </div>
@@ -12336,10 +12542,10 @@ function renderTaskmgr(el, s, d) {
         if (h.length > 60) h.shift();
       const body = w.el.querySelector('.app-body');
       const scroller = body.querySelector('.tm-main');
-      const st0 = scroller ? scroller.scrollTop : 0;    // giữ scroll qua re-render
+      const scrollTop = scroller?.scrollTop || 0;
+      const scrollLeft = scroller?.scrollLeft || 0;
       renderAppBody('taskmgr', body);
-      const scroller2 = body.querySelector('.tm-main');
-      if (scroller2) scroller2.scrollTop = st0;
+      body.querySelector('.tm-main')?.scrollTo(scrollLeft, scrollTop);
     }, 1000);
   }
   const procs = tmSorted(tmProcessList(false));
@@ -12433,12 +12639,12 @@ function renderTaskmgr(el, s, d) {
       </div>`,
     apphistory: () => `
       <h3 style="font-size:16px">App history</h3>
-      <p style="font-size:11.5px;color:#7c8794;margin:6px 0 12px">Resource usage for apps in this session (accumulated live)</p>
+      <p style="font-size:11.5px;color:var(--app-muted);margin:6px 0 12px">Resource usage for apps in this session (accumulated live)</p>
       <div class="tmp-head"><span>Name</span><span>CPU time</span><span>Network</span></div>
       ${apps.length ? apps.map(p => `
         <div class="tmp-row"><span class="nm">${p.ico} ${esc(p.name)}</span>
         <span>${fmtT(p.cpuTime)}</span><span>${p.netTotal < 1024 ? p.netTotal.toFixed(1) + ' KB' : (p.netTotal / 1024).toFixed(1) + ' MB'}</span></div>`).join('')
-      : '<div style="padding:10px 4px;color:#7c8794;font-size:12px">No apps have run in this session yet.</div>'}`,
+      : '<div style="padding:10px 4px;color:var(--app-muted);font-size:12px">No apps have run in this session yet.</div>'}`,
     startup: () => {
       const dis = uiGet('startupDisabled', ['OneDrive', 'Cortana']);
       const rows = [[APPS.edge.name, appIcon('edge', 15), 'High'],
@@ -12447,13 +12653,13 @@ function renderTaskmgr(el, s, d) {
         ['Cortana', fi('volume', 15), 'Low']];
       return `
       <h3 style="font-size:16px">Startup apps</h3>
-      <p style="font-size:11.5px;color:#7c8794;margin:6px 0 12px">Last BIOS time: 2.3 seconds \u00b7 click a row to toggle</p>
+      <p style="font-size:11.5px;color:var(--app-muted);margin:6px 0 12px">Last BIOS time: 2.3 seconds \u00b7 click a row to toggle</p>
       <div class="tmp-head"><span>Name</span><span>Status</span><span>Impact</span></div>
       ${rows.map(([n, ico, im]) => {
         const on = !dis.includes(n);
         return `<div class="tmp-row" data-startup="${escT(n)}" style="cursor:default">
           <span class="nm">${ico} ${n}</span>
-          <span style="color:${on ? '#107c41' : '#8a95a3'}">${on ? 'Enabled' : 'Disabled'}</span>
+          <span style="color:${on ? 'var(--app-good)' : 'var(--app-muted)'}">${on ? 'Enabled' : 'Disabled'}</span>
           <span>${on ? im : 'None'}</span></div>`;
       }).join('')}`;
     },
@@ -12492,7 +12698,7 @@ function renderTaskmgr(el, s, d) {
           <span class="nm">${p.ico} ${esc(p.name)}</span>
           <span>Running</span><span>${(p.cpu ?? 0).toFixed(1)}%</span>
           <span>${(p.mem ?? 0).toFixed(1)} MB</span><span>${(p.net ?? 0).toFixed(1)} Mbps</span></div>`).join('')
-        : '<div style="padding:10px 4px;color:#7c8794;font-size:12px">No apps running for this user.</div>'}
+        : '<div style="padding:10px 4px;color:var(--app-muted);font-size:12px">No apps running for this user.</div>'}
       <div class="tm-card" style="margin-top:12px"><b>Session</b>Signed in
         <div class="tm-val">${esc(signedIn)}</div>Console session · ID 1</div>`;
     },
@@ -12503,7 +12709,7 @@ function renderTaskmgr(el, s, d) {
          ['Audiosrv', 1422, true], ['Spooler', 1538, true], ['W32Time', 1660, true]]
         .map(([n, pid, run]) => `
         <div class="tmp-row"><span class="nm">${fi('gear', 14)} ${n}</span>
-        <span>${pid}</span><span style="color:${run ? '#107c41' : '#c42b1c'}">${run ? 'Running' : 'Stopped'}</span></div>`).join('')}`,
+        <span>${pid}</span><span style="color:${run ? 'var(--app-good)' : 'var(--app-bad)'}">${run ? 'Running' : 'Stopped'}</span></div>`).join('')}`,
   };
   el.innerHTML = `<div class="tm">
     <div class="tm-rail">
@@ -12590,39 +12796,58 @@ let ptUndo = [], ptRedo = [];
 let ptColor = '#e33c2b', ptSize = 4, ptTool = 'brush';
 let ptFont = 18;                       // ADR-62: cỡ chữ của Text tool
 let ptDocFile = null;                  // ADR-62: {dir,name} ảnh đang mở (null = bản vẽ mới)
+let ptLoadId = 0;
+let ptDirty = false;
+let ptHydrated = false;
 // ═══ ADR-62: mở ảnh có sẵn vào khung vẽ ═══
 // Dùng lại decoder DUY NHẤT của ADR-16 (`phBitmap`) — không viết bộ giải mã thứ hai.
 function ptLoadInto(dir, name, done) {
+  const loadId = ++ptLoadId;
   const f = fsList(store.get().fs, dir).find(x => x.type !== 'folder' && x.name === name);
   if (!f) { done && done(false); return; }
+  const ref = fsFileRef(dir, name);
   const bm = phBitmap(f.name, f.content);
+  ptRestoring = true;
   const img = new Image();
   img.onload = () => {
+    if (loadId !== ptLoadId || !store.derived().pcOn) return;
+    ptPushUndo();
     // Paint thật: khung vẽ nhận ĐÚNG kích thước ảnh mở ra (không ép về 900×560, không thu nhỏ).
     paintDoc.width = Math.max(1, Math.min(4000, img.width));
     paintDoc.height = Math.max(1, Math.min(4000, img.height));
     const d = paintDoc.getContext('2d');
     d.fillStyle = '#ffffff'; d.fillRect(0, 0, paintDoc.width, paintDoc.height);
     d.drawImage(img, 0, 0);
-    ptDocFile = { dir, name };
-    ptUndo.length = 0; ptRedo.length = 0;      // undo của khung cũ không còn hợp lệ sau khi đổi cỡ
+    ptDocFile = ref;
+    ptDirty = false;
+    ptRestoring = false;
+    ptPersistSession();
     done && done(true);
   };
-  img.onerror = () => done && done(false);
+  img.onerror = () => { if (loadId === ptLoadId) { ptRestoring = false; done?.(false); } };
   img.src = bm.url;
 }
 // seam DUY NHẤT cho registry openFile (mirror ADR-8/14/16)
 function ptOpenExternal(dir, name) {
   launch('paint');
-  ptPushUndo();
-  ptLoadInto(dir, name, () => {
+  const ref = fsFileRef(dir, name);
+  if (ref.id && ptDocFile?.id === ref.id) return;
+  ptLoadInto(dir, name, ok => {
+    if (!ok) { showToast({ title: 'Paint', body: `Couldn't open ${name}.` }); return; }
     const w = windows.get(winOfApp('paint'));
     if (w) renderAppBody('paint', w.el.querySelector('.app-body'));
   });
 }
 // ═══ ADR-49: Paint completion — undo/redo + shape tools + lưu PNG THẬT ═══
 function ptSnapshot() {                       // ảnh trạng thái canvas trước khi vẽ
-  try { return paintDoc.toDataURL('image/png'); } catch { return null; }
+  try { return { png: paintDoc.toDataURL('image/png'), file: ptDocFile, dirty: ptDirty }; } catch { return null; }
+}
+function ptPersistSession() {
+  uiSet('ptSession', ptDirty ? ptSnapshot() : { file: ptDocFile, dirty: false });
+}
+function ptCommitStroke() {
+  ptDirty = true;
+  ptPersistSession();
 }
 function ptPushUndo() {
   const snap = ptSnapshot();
@@ -12631,20 +12856,29 @@ function ptPushUndo() {
   if (ptUndo.length > PT_UNDO_CAP) ptUndo.shift();
   ptRedo = [];                                // hành động mới xoá nhánh redo (như ADR-32)
 }
-function ptRestore(dataUrl, done) {
+let ptRestoring = false;
+function ptRestore(snapshot, done) {
+  const loadId = ++ptLoadId;
+  ptRestoring = true;
   const img = new Image();
   img.onload = () => {
-    const d = paintDoc.getContext('2d');
-    d.fillStyle = '#fff'; d.fillRect(0, 0, paintDoc.width, paintDoc.height);
-    d.drawImage(img, 0, 0);
-    done && done();
+    if (loadId !== ptLoadId || !store.derived().pcOn) return;
+    paintDoc.width = img.naturalWidth;
+    paintDoc.height = img.naturalHeight;
+    paintDoc.getContext('2d').drawImage(img, 0, 0);
+    ptDocFile = snapshot.file;
+    ptDirty = !!snapshot.dirty;
+    ptRestoring = false;
+    ptPersistSession();
+    done?.();
   };
-  img.src = dataUrl;
+  img.onerror = () => { if (loadId === ptLoadId) ptRestoring = false; };
+  img.src = snapshot.png;
 }
 function ptCanUndo() { return ptUndo.length > 0; }
 function ptCanRedo() { return ptRedo.length > 0; }
 function ptDoUndo(done) {
-  if (!ptUndo.length) return false;
+  if (!ptUndo.length || ptRestoring) return false;
   const cur = ptSnapshot();
   const prev = ptUndo.pop();
   if (cur) ptRedo.push(cur);
@@ -12652,7 +12886,7 @@ function ptDoUndo(done) {
   return true;
 }
 function ptDoRedo(done) {
-  if (!ptRedo.length) return false;
+  if (!ptRedo.length || ptRestoring) return false;
   const cur = ptSnapshot();
   const next = ptRedo.pop();
   if (cur) ptUndo.push(cur);
@@ -12662,6 +12896,16 @@ function ptDoRedo(done) {
 const PT_COLORS = ['#000000', '#7f7f7f', '#e33c2b', '#f0a04a', '#f2d43c', '#3e9e4f',
                    '#2b7de3', '#7a4a9c', '#e07ab8', '#8a5a3a', '#ffffff'];
 function renderPaint(el) {
+  if (!ptHydrated) {
+    ptHydrated = true;
+    const session = uiGet('ptSession', null);
+    if (session) {
+      ptDocFile = session.file;
+      const target = documentLocation(ptDocFile);
+      if (session.dirty && session.png) ptRestore(session, () => renderPaint(el));
+      else if (target) ptLoadInto(target.dir, target.file.name, () => renderPaint(el));
+    }
+  }
   el.innerHTML = `
     <div class="pt-app">
       <div class="pt-ribbon">
@@ -12687,13 +12931,13 @@ function renderPaint(el) {
           <button class="pt-tool" id="ptRedo" title="Redo (Ctrl+Y)" ${ptCanRedo() ? '' : 'disabled'}>${fi('restore', 15)}</button>
         </div>
         <div class="pt-group">
-          <label style="font-size:11px;color:#5a6673">Size</label>
+          <label style="font-size:11px;color:var(--app-muted)">Size</label>
           <input type="range" id="ptSize" min="1" max="30" value="${ptSize}" style="width:62px">
         </div>
         ${ptTool === 'text' ? `<div class="pt-group">
-          <label style="font-size:11px;color:#5a6673">Font</label>
+          <label style="font-size:11px;color:var(--app-muted)">Font</label>
           <input type="range" id="ptFont" min="8" max="72" value="${ptFont}" style="width:80px">
-          <span style="font-size:11px;color:#5a6673" id="ptFontVal">${ptFont}px</span>
+          <span style="font-size:11px;color:var(--app-muted)" id="ptFontVal">${ptFont}px</span>
         </div>` : ''}
         <div class="pt-sep"></div>
         <div class="pt-group pt-swatches">
@@ -12702,11 +12946,19 @@ function renderPaint(el) {
         </div>
       </div>
       <div class="pt-canvas-wrap"><canvas id="ptCv" width="${paintDoc.width}" height="${paintDoc.height}"></canvas></div>
-      <div class="pt-status">${ptDocFile ? esc(ptDocFile.dir + '/' + ptDocFile.name) : 'Untitled'}
+      <div class="pt-status"><span class="pt-filename"></span>
         <span style="margin-left:auto">${paintDoc.width} × ${paintDoc.height}px</span>
         <span style="margin-left:14px">${ptTool}${ptTool === 'text' ? ' · ' + ptFont + 'px' : ' · ' + ptSize + 'px'}</span>
-        <span style="margin-left:14px">Save ${ptDocFile ? '→ ghi đè' : '→ Pictures'}</span></div>
+        <span class="pt-save-target" style="margin-left:14px"></span></div>
     </div>`;
+  el.__refreshFileLabels = () => {
+    const current = documentLocation(ptDocFile);
+    el.querySelector('.pt-filename').textContent = ptDocFile
+      ? ptDocFile.dir + '/' + ptDocFile.name + (current ? '' : ' (missing)') + (ptDirty ? ' ●' : '')
+      : 'Untitled' + (ptDirty ? ' ●' : '');
+    el.querySelector('.pt-save-target').textContent = current ? 'Save → Current file' : 'Save → Pictures';
+  };
+  el.__refreshFileLabels();
   const cv = el.querySelector('#ptCv');
   const ctx = cv.getContext('2d');
   ctx.drawImage(paintDoc, 0, 0);
@@ -12728,56 +12980,74 @@ function renderPaint(el) {
       .filter(x => x.type !== 'folder' && /\.(png|jpe?g|gif|bmp|webp)$/i.test(x.name));
     const r0 = el.querySelector('#ptOpen').getBoundingClientRect();
     showCtxMenu(r0.left, r0.bottom + 2, [
-      { label: '<b style="font-size:11.5px;color:#5f6b78">Pictures</b>', disabled: true },
+      { label: '<b style="font-size:11.5px;color:var(--app-muted)">Pictures</b>', disabled: true },
       ...(pics.length
-        ? pics.map(f => ({ icon: 'file', label: esc(f.name), action: () => {
-            ptPushUndo();                                  // mở ảnh cũng undo được (ADR-49)
-            ptLoadInto('Pictures', f.name, () => renderPaint(el));
-          } }))
+        ? pics.map(f => ({ icon: 'file', label: esc(f.name), action: () => ptOpenExternal('Pictures', f.name) }))
         : [{ label: '(no images)', disabled: true }]),
     ]);
   };
   el.querySelector('#ptClearAll').onclick = () => {
+    ptLoadId++;
     ptPushUndo();                                   // ADR-49: Clear cũng undo được
     // bản vẽ mới = khung mặc định của Paint (ảnh vừa mở có thể đã đổi kích thước khung)
     paintDoc.width = 900; paintDoc.height = 560;
     const d2 = paintDoc.getContext('2d');
     d2.fillStyle = '#fff'; d2.fillRect(0, 0, paintDoc.width, paintDoc.height);
     ptDocFile = null;                               // Save sẽ tạo file mới, không ghi đè ảnh cũ
+    ptCommitStroke();
     audio.click(); renderPaint(el);
   };
   el.querySelector('#ptUndo').onclick = () => { audio.click(); ptDoUndo(() => renderPaint(el)); };
   el.querySelector('#ptRedo').onclick = () => { audio.click(); ptDoRedo(() => renderPaint(el)); };
   // ADR-49: lưu PNG THẬT (dataURL) — trước đây ghi chuỗi placeholder nên Photos mở ra không có ảnh
   // ADR-62: có file đang mở ⇒ GHI ĐÈ chính nó (Paint thật); không thì tạo mới trong Pictures.
-  const ptSaveNow = (asCopy) => {
+  const ptSaveNow = async (asCopy, suggestedName) => {
+    if (ptRestoring) return;
     let png = '';
     try { png = paintDoc.toDataURL('image/png'); } catch { png = ''; }
     if (!png) return;
-    if (ptDocFile && !asCopy) {
-      const { dir, name } = ptDocFile;
+    const target = documentLocation(ptDocFile);
+    if (target && !asCopy) {
+      const { dir, file } = target;
       if (!fsWritable(dir)) {
         w11Dialog({ title: 'Paint', icon: 'warning', body: 'This location is read-only.',
           buttons: [{ label: 'OK', primary: true, value: 'ok' }] });
         return;
       }
-      store.set(st => withDir(st, dir, ch => {
-        const hit = ch.find(x => x.name === name);
-        if (hit) { hit.content = png; hit.mtime = clockNow(); }
-        else ch.push({ name, type: 'file', content: png, mtime: clockNow() });
-      }));
+      if (ptDocFile.revision !== fsRevision(file)) {
+        if (!ptDirty) { ptLoadInto(dir, file.name, () => renderPaint(el)); return; }
+        return saveConflict(file.name, () => ptSaveNow(true, conflictName(file.name)));
+      }
+      if (!ptDirty) return;
+      if (!commitDocument(dir, file.name, png)) return;
+      ptDocFile = fsFileRef(dir, file.name);
+      ptDirty = false;
+      ptPersistSession();
       phBitmapCache.clear();        // ADR-16 dùng chung cache decoder — ảnh đổi thì phải bỏ
       refreshFilesWin();
       renderPaint(el);
       return;
     }
     const base = ptDocFile ? ptDocFile.name.replace(/\.[^.]+$/, '') : 'drawing';
-    store.set(st => withDir(st, 'Pictures', ch => {
-      let n = 1, name = `${base}.png`;
-      while (ch.some(x => x.name === name)) name = `${base} (${++n}).png`;
-      ch.push({ name, type: 'file', content: png, mtime: clockNow() });
-      ptDocFile = { dir: 'Pictures', name };
-    }));
+    let name = `${base}.png`;
+    let n = 1;
+    const exists = candidate => fsList(store.get().fs, 'Pictures').some(x => x.name === candidate);
+    while (exists(name)) name = `${base} (${++n}).png`;
+    if (suggestedName || (ptDocFile && !asCopy && !target)) {
+      const result = await w11Dialog({ title: 'Save As', icon: 'file',
+        body: suggestedName ? 'Save your edits as a new image in Pictures.' : 'The original file is missing. Save your edits as a new image in Pictures.',
+        input: { value: suggestedName || `${base} (recovered).png`, select: 'stem' },
+        buttons: [{ label: 'Save', primary: true, value: 'save' }, { label: 'Cancel', value: 'cancel' }],
+      });
+      if (result.value !== 'save') return;
+      name = (result.input || '').trim();
+      const error = validateRename(name) || (exists(name) ? 'A file with this name already exists.' : '');
+      if (error) { showToast({ title: 'Paint', body: error }); return; }
+    }
+    if (!commitDocument('Pictures', name, png)) return;
+    ptDocFile = fsFileRef('Pictures', name);
+    ptDirty = false;
+    ptPersistSession();
     phBitmapCache.clear();
     refreshFilesWin();
     renderPaint(el);
@@ -12811,6 +13081,8 @@ function renderPaint(el) {
   };
   cv.onpointerdown = e => {
     e.stopPropagation();
+    if (e.button !== 0 || ptRestoring) return;
+    el.focus({ preventScroll: true });
     // ═══ ADR-62: Text — bấm lên khung, nhập chuỗi, vẽ vào ĐÚNG toạ độ ảnh ═══
     if (ptTool === 'text') {
       const [tx, ty] = xy(e);
@@ -12828,6 +13100,7 @@ function renderPaint(el) {
             c.textBaseline = 'top';
             c.fillText(txt, tx, ty);
           }
+          ptCommitStroke();
           renderPaint(el);
         });
       return;
@@ -12835,6 +13108,7 @@ function renderPaint(el) {
     if (ptTool === 'fill') {
       ptPushUndo();
       for (const c of [ctx, dctx]) { c.fillStyle = ptColor; c.fillRect(0, 0, paintDoc.width, paintDoc.height); }
+      ptCommitStroke();
       renderPaint(el);
       return;
     }
@@ -12859,7 +13133,13 @@ function renderPaint(el) {
       drawShape(dctx, lx, ly, x, y);                // chốt vào tài liệu
       ctx.clearRect(0, 0, paintDoc.width, paintDoc.height); ctx.drawImage(paintDoc, 0, 0);
     }
-    if (drawing) { drawing = false; renderPaint(el); }
+    if (drawing) { drawing = false; ptCommitStroke(); renderPaint(el); }
+  };
+  cv.onpointercancel = () => {
+    if (!drawing) return;
+    drawing = false;
+    if (!SHAPES.includes(ptTool)) ptCommitStroke();
+    renderPaint(el);
   };
   // ADR-49 + ADR-44: phím tắt ở MỨC CỬA SỔ (focusWin để focus ở .app-body)
   el.tabIndex = 0;
@@ -12890,6 +13170,18 @@ function renderPaint(el) {
 // Fallback: nếu CDN chưa tải xong → textarea tạm, tự nâng cấp khi sẵn sàng.
 let CM = null;                        // module bundle khi đã load
 let cmLoading = false;
+let codeLanguages = [];
+let codeLanguageRequest;
+function codeLanguage(path) {
+  return CM?.LanguageDescription.matchFilename(codeLanguages, idePathName(path));
+}
+async function codeLanguageSupport(path) {
+  codeLanguageRequest ??= import('https://esm.sh/@codemirror/language-data@6')
+    .then(module => { codeLanguages = module.languages; })
+    .catch(() => {});
+  await codeLanguageRequest;
+  return codeLanguage(path)?.load().catch(() => null);
+}
 async function loadCM() {
   if (CM || cmLoading) return;
   cmLoading = true;
@@ -12919,7 +13211,7 @@ async function loadCM() {
       { tag: [tags.bool, tags.null, tags.atom], color: '#569cd6' },
       { tag: [tags.regexp], color: '#d16969' },
       { tag: [tags.tagName], color: '#569cd6' },
-      { tag: [tags.angleBracket, tags.punctuation], color: '#808080' },
+      { tag: [tags.angleBracket, tags.punctuation], color: '#a8b2bf' },
       { tag: [tags.heading], color: '#569cd6', fontWeight: 'bold' },
       { tag: [tags.link, tags.url], color: '#9cdcfe', textDecoration: 'underline' },
       { tag: [tags.invalid], color: '#f44747' },
@@ -12931,7 +13223,7 @@ async function loadCM() {
       '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground':
         { backgroundColor: '#264f78 !important' },
       '.cm-activeLine': { backgroundColor: 'rgba(255,255,255,.04)' },
-      '.cm-gutters': { backgroundColor: '#1f1f1f', color: '#6e7681', border: 'none' },
+      '.cm-gutters': { backgroundColor: '#1f1f1f', color: '#a4aebb', border: 'none' },
       '.cm-activeLineGutter': { backgroundColor: 'transparent', color: '#cccccc' },
       '.cm-lineNumbers .cm-gutterElement': { minWidth: '38px' },
       '.cm-matchingBracket': { backgroundColor: 'rgba(0,100,180,.28)', outline: '1px solid #888' },
@@ -12943,11 +13235,16 @@ async function loadCM() {
     CM = { ...state, ...view, ...cmds, ...lang, ...search, ...auto, darkModern };
     cmWrapComp = new CM.Compartment();     // ADR-8: word-wrap / language qua reconfigure
     cmLangComp = new CM.Compartment();     // (không rebuild state → không mất undo)
-    // refresh IDE window nếu đang mở
-    const w = windows.get(winOfApp('code'));
-    if (w && !w.minimized) renderAppBody('code', w.el.querySelector('.app-body'));
   } catch (e) { console.warn('CodeMirror CDN chưa tải được — dùng fallback textarea', e); }
   cmLoading = false;
+  for (const id of winsOfApp('code')) {
+    const w = windows.get(id);
+    if (w && !w.minimized) {
+      const body = w.el.querySelector('.app-body');
+      if (CM) renderAppBody(id, body);
+      else body.querySelector('.ide-load-status')?.replaceChildren('Plain text editor');
+    }
+  }
 }
 
 
@@ -12961,8 +13258,8 @@ async function loadCM() {
 // ═══ ADR-57 Phase 7f: VS CODE — tập tab + tài liệu đang mở thuộc về CỬA SỔ ═══
 // PER-INSTANCE : `tabs` (danh sách tab) + `open` (tab active) — đúng VS Code thật:
 //                mỗi window có tab bar riêng.
-// PER-APP      : `ideBuffers` (nội dung file dùng chung — sửa ở window này thì window kia
-//                thấy, đúng VS Code), `cmStates`/`cmView` (editor create-once), `ideExpanded`,
+// PER-WINDOW   : `cmStates`/`cmView` lưu editor và lịch sử Undo của cửa sổ.
+// PER-APP      : `ideBuffers` (nội dung file dùng chung), `ideExpanded`,
 //                `ideWrap`, `ideSidebarOn`, `idePanel`, `ideActivity`, `ideUntitledN`,
 //                `ideOutLog`, khoá persist `ideState`.
 const ideState0 = { tabs: [], open: null };
@@ -12975,6 +13272,8 @@ function ideStateOf(winId) {
 }
 function ideS() { return ideStateOf(winOfApp('code')); }
 let ideBuffers = {};            // path -> working copy text (chỉ khi tab mở) — PER-APP
+const ideRefs = new Map();
+const ideSavedText = new Map();
 let ideActivity = 'explorer';
 let ideWrap = false;            // Alt+Z word wrap
 let idePanel = null;            // null | 'problems' | 'output' | 'terminal'
@@ -12984,8 +13283,6 @@ let ideOutLog = [];             // OUTPUT channel — chỉ sự kiện THẬT c
 let ideUntitledN = 1;
 let ideTermLog = ['Windows PowerShell', 'Copyright (C) Microsoft Corporation. All rights reserved.', ''];
 let ideTermHist = []; let ideTermHistIdx = -1;
-let cmStates = {};              // path -> EditorState (undo history + cursor sống)
-let cmView = null;              // EditorView DUY NHẤT per mount
 let ideFindQ = '', ideReplQ = '', ideFindIdx = -1;   // trạng thái Find/Replace của editor
 // Nhãn workspace trên sidebar — VS Code hiện TÊN THƯ MỤC đang mở (viết hoa), không phải chữ cố định
 const IDE_WS_LABEL = 'DOCUMENTS';
@@ -12994,7 +13291,7 @@ const IDE_WS_LABEL = 'DOCUMENTS';
 function ideLint(path, text) {
   const out = [];
   if (!path || text == null) return out;
-  const ext = (path.match(/\.([a-z0-9]+)$/i) || [, ''])[1].toLowerCase();
+  const ext = (idePathName(path).match(/\.([a-z0-9]+)$/i) || [, ''])[1].toLowerCase();
   if (!['js', 'mjs', 'json', 'ts', 'css', 'html'].includes(ext)) return out;
   const lines = String(text).split('\n');
   const stack = [];
@@ -13052,39 +13349,103 @@ function ideOut(line) {
   if (ideOutLog.length > 200) ideOutLog.shift();
 }
 const ideIsUntitled = p => typeof p === 'string' && p.startsWith('untitled:');
-function idePathName(p) { return ideIsUntitled(p) ? p.slice(9) : p.split('/').pop(); }
-function idePathDir(p) { return ideIsUntitled(p) ? null : (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : null); }
-function ideDiskText(path) {
-  if (ideIsUntitled(path)) return null;
+function idePathName(p) {
+  if (ideIsUntitled(p)) return p.slice(9);
+  const ref = ideRefs.get(p);
+  if (ref) documentLocation(ref);
+  return ref?.name ?? p.split('/').pop();
+}
+function idePathDir(p) {
+  const ref = ideRefs.get(p);
+  if (ref) { documentLocation(ref); return ref.dir; }
+  return p.includes('/') && !ideIsUntitled(p) ? p.slice(0, p.lastIndexOf('/')) : null;
+}
+function ideKey(path, bind = false) {
+  if (ideIsUntitled(path) || ideRefs.has(path)) return path;
+  const id = fsResolve(store.get().fs, path)?.documentId;
+  if (id && ideRefs.has('file:' + id)) return 'file:' + id;
+  if (!bind) return path;
+  const ref = fsFileRef(idePathDir(path), idePathName(path));
+  if (!ref.id) return path;
+  const key = 'file:' + ref.id;
+  ideRefs.set(key, ref);
+  return key;
+}
+function ideFile(path) {
+  const ref = ideRefs.get(path);
+  if (ref) return documentLocation(ref);
   const dir = idePathDir(path);
-  if (!dir) return null;
-  const f = fsList(store.get().fs, dir).find(x => x.type !== 'folder' && x.name === idePathName(path));
-  return f ? (f.content || '') : null;
+  return dir ? fsLocateFile(store.get().fs, { dir, name: idePathName(path) }) : null;
+}
+function ideDiskText(path) {
+  const target = ideFile(path);
+  return target ? (target.file.content || '') : null;
 }
 // ADR-8: dirty DERIVED — không flag rời, không lệch pha
 function ideIsDirty(path) {
   const buf = ideBuffers[path];
-  if (buf === undefined) return false;
+  if (buf === undefined || buf === ideSavedText.get(path)) return false;
   const disk = ideDiskText(path);
-  if (disk === null) return buf !== '';        // untitled / file mất trên disk
   return buf !== disk;
 }
-function ideBufferText(path) { return ideBuffers[path] ?? ideDiskText(path) ?? ''; }
+function ideBufferText(path) { return ideBuffers[ideKey(path)] ?? ideDiskText(path) ?? ''; }
+function ideAcceptDisk(path, file) {
+  const text = file.content ?? '';
+  const ref = ideRefs.get(path);
+  if (ref) ref.revision = fsRevision(file);
+  ideSavedText.set(path, text);
+  return text;
+}
+function ideRefreshFromDisk() {
+  for (const [path, ref] of ideRefs) {
+    if (ideBuffers[path] === undefined) continue;
+    const target = documentLocation(ref);
+    if (target && ref.revision !== fsRevision(target.file) && !ideIsDirty(path)) {
+      const text = ideAcceptDisk(path, target.file);
+      if (text === ideBuffers[path]) persistIde();
+      else ideWriteBuffer(path, text);
+    }
+  }
+}
+function ideWriteBuffer(path, text, source, changes) {
+  if (ideBuffers[path] === text) return;
+  ideBuffers[path] = text;
+  persistIde();
+  for (const id of winsOfApp('code')) {
+    const body = windows.get(id)?.el.querySelector('.app-body');
+    if (body && body !== source) body.__ideApi?.syncBuffer(path, text, changes);
+  }
+}
 
-function ideHydrate(P = ideS()) {
+function ideHydrate(P = ideState0) {
   if (_ideHydrated2) return; _ideHydrated2 = true;
   const st = uiGet('ideState', null);
   if (st) {
     // AUDIT-FIX: tab persist có thể chứa null/number (state hỏng) → ideIsUntitled
     // gọi p.startsWith trên null và ném ngay trong hydrate, kéo sập cả shell.
-    P.tabs = (Array.isArray(st.tabs) ? st.tabs : []).filter(t => typeof t === 'string');
-    P.open = typeof st.open === 'string' ? st.open : null;
+    for (const [key, ref] of Object.entries(st.refs ?? {})) {
+      if (typeof ref?.name === 'string' && typeof ref.dir === 'string' && key === 'file:' + ref.id) ideRefs.set(key, ref);
+    }
+    const tabs = (Array.isArray(st.tabs) ? st.tabs : []).filter(t => typeof t === 'string');
+    P.tabs = tabs.map(t => ideKey(t, true));
+    P.open = typeof st.open === 'string' ? ideKey(st.open, true) : null;
     ideActivity = st.activity || 'explorer'; ideWrap = !!st.wrap;
     idePanel = st.panel ?? null; ideSidebarOn = st.sidebarOn !== false;
     ideExpanded = st.expanded || { Documents: true }; ideUntitledN = st.untitledN || 1;
     // hot-exit: buffer dirty đã lưu; tab sạch đọc lại từ disk khi mở
-    for (const t of P.tabs) ideBuffers[t] = (st.buffers && st.buffers[t] !== undefined) ? st.buffers[t] : (ideDiskText(t) ?? '');
-    if (P.open && !P.tabs.includes(P.open)) P.open = P.tabs[0] ?? null;
+    tabs.forEach((old, i) => {
+      const key = P.tabs[i];
+      const target = ideFile(key);
+      if (typeof st.buffers?.[old] === 'string') {
+        ideBuffers[key] = st.buffers[old];
+        const ref = ideRefs.get(key);
+        if (ref && st.refs?.[old]?.revision === undefined) ref.revision = null;
+      } else {
+        ideBuffers[key] = target ? ideAcceptDisk(key, target.file) : '';
+        if (!target) ideSavedText.set(key, '');
+      }
+    });
+    if (!P.tabs.includes(P.open)) P.open = P.tabs[0] ?? null;
     return;
   }
   // migration một lần từ format cũ (ideFiles/P.tabs/P.open key theo tên trần)
@@ -13094,32 +13455,34 @@ function ideHydrate(P = ideS()) {
       const path = 'Documents/' + t;
       const disk = ideDiskText(path);
       if (disk !== null) {
-        P.tabs.push(path);
-        ideBuffers[path] = (oldFiles[t] !== undefined && oldFiles[t] !== disk) ? oldFiles[t] : disk;
+        const key = ideKey(path, true);
+        P.tabs.push(key);
+        ideBuffers[key] = (oldFiles[t] !== undefined && oldFiles[t] !== disk) ? oldFiles[t] : disk;
+        if (ideBuffers[key] === disk) ideSavedText.set(key, disk);
+        else if (ideRefs.has(key)) ideRefs.get(key).revision = null;
       }
     }
-    P.open = (oldOpen && P.tabs.includes('Documents/' + oldOpen)) ? 'Documents/' + oldOpen : (P.tabs[0] ?? null);
+    const active = oldOpen && ideKey('Documents/' + oldOpen);
+    P.open = P.tabs.includes(active) ? active : (P.tabs[0] ?? null);
     persistIde();
   }
 }
-function persistIde(P = ideS()) {
+function persistIde() {
   const dirtyBuf = {};
-  for (const t of P.tabs) if (ideIsDirty(t)) dirtyBuf[t] = ideBuffers[t];
-  uiSet('ideState', { tabs: P.tabs, open: P.open, activity: ideActivity, wrap: ideWrap,
-    panel: idePanel, sidebarOn: ideSidebarOn, expanded: ideExpanded, untitledN: ideUntitledN, buffers: dirtyBuf });
+  const refs = {};
+  const tabs = [...new Set([...ideState0.tabs, ...idePendingTabs()])];
+  for (const t of tabs) {
+    if (ideIsDirty(t)) dirtyBuf[t] = ideBuffers[t];
+    if (ideRefs.has(t)) refs[t] = ideRefs.get(t);
+  }
+  uiSet('ideState', { tabs, open: ideState0.open, activity: ideActivity, wrap: ideWrap,
+    panel: idePanel, sidebarOn: ideSidebarOn, expanded: ideExpanded, untitledN: ideUntitledN, buffers: dirtyBuf, refs });
 }
 // ═══ API DUY NHẤT cho subsystem khác (Explorer "Open with", jump list) ═══
-function ideOpenExternal(path) {
-  const P = ideS();
-  const canon = fsCanon(path);
-  if (ideBuffers[canon] === undefined) ideBuffers[canon] = ideDiskText(canon) ?? '';
-  if (!P.tabs.includes(canon)) P.tabs.push(canon);
-  P.open = canon;
-  ideOut('Opened ' + canon);
-  persistIde(P);
-  launch('code');
-  const w = windows.get(winOfApp('code'));
-  if (w) renderAppBody('code', w.el.querySelector('.app-body'));
+function ideOpenExternal(path, winId) {
+  const id = winId || winOfApp('code') || 'code';
+  launch(id);
+  windows.get(id)?.el.querySelector('.app-body').__ideApi?.openTab(ideRefs.has(path) ? path : fsCanon(path));
 }
 // duyệt file workspace (folder Documents thật) — dùng cho Quick Open + Search
 function ideWorkspaceFiles() {
@@ -13179,8 +13542,8 @@ function openVsPalette(el, prefix) {
     } else {
       const needle = q.trim().toLowerCase();
       const openSet = new Set(P.tabs);
-      const all = [...P.tabs, ...ideWorkspaceFiles().filter(f => !openSet.has(f))];
-      items = all.filter(f => idePathName(f).toLowerCase().includes(needle) || f.toLowerCase().includes(needle))
+      const all = [...P.tabs, ...ideWorkspaceFiles().filter(f => !openSet.has(ideKey(f)))];
+      items = all.filter(f => idePathName(f).toLowerCase().includes(needle) || (idePathDir(f) || '').toLowerCase().includes(needle))
         .slice(0, 20).map(f => ({ label: idePathName(f), detail: ideIsUntitled(f) ? '' : idePathDir(f), file: f }));
     }
     listEl.innerHTML = items.length
@@ -13225,6 +13588,8 @@ function renderCode(el, s) {
   // ADR-8: create-once — nếu đã mount cùng mode thì CHỈ light-refresh (file watcher path)
   if (el.__ideMode === mode && el.querySelector('.ide')) { el.__ideApi?.refreshAll(); return; }
   el.__ideMode = mode;
+  const cmStates = {};
+  let cmView = null;
 
   const act = (id, ic, label) => `<div class="ide-act ${ideActivity === id ? 'sel' : ''}" data-act="${id}" title="${label}">${fi(ic, 21)}</div>`;
   el.innerHTML = `
@@ -13261,7 +13626,7 @@ function renderCode(el, s) {
     bar.innerHTML = P.tabs.map(f => {
       const dirty = ideIsDirty(f);
       return `<div class="ide-tab ${f === P.open ? 'act' : ''} ${dirty ? 'dirty' : ''}" data-tab="${escT(f)}" title="${escT(ideIsUntitled(f) ? idePathName(f) : fsDisplayPath(idePathDir(f)) + '\\\\' + idePathName(f))}">
-        ${ffile(idePathName(f), 13)} <span>${esc(idePathName(f))}</span>
+        ${ffile(idePathName(f), 13)} <span>${esc(idePathName(f))}${ideRefs.has(f) && !ideFile(f) ? ' (missing)' : ''}</span>
         <span class="tab-x" data-x="${escT(f)}"><i class="tx">${fi('close', 11)}</i><i class="td"></i></span></div>`;
     }).join('');
     bar.querySelectorAll('[data-tab]').forEach(x => x.onclick = e => {
@@ -13290,8 +13655,9 @@ function renderCode(el, s) {
           <i class="tree-chev">${fi(ex ? 'chevD' : 'chevR', 10)}</i>${fc('folder', 15)} ${esc(f.name)}</div>`;
         if (ex) h += treeRows(path, depth + 1);
       } else {
-        const dirty = P.tabs.includes(path) && ideIsDirty(path);
-        h += `<div class="ide-file ${path === P.open ? 'sel' : ''}" data-file="${escT(path)}" style="padding-left:${pad}px">
+        const key = ideKey(path);
+        const dirty = P.tabs.includes(key) && ideIsDirty(key);
+        h += `<div class="ide-file ${key === P.open ? 'sel' : ''}" data-file="${escT(path)}" style="padding-left:${pad}px">
           ${ffile(f.name, 15)} ${esc(f.name)}${dirty ? ' \u25cf' : ''}</div>`;
       }
     }
@@ -13318,7 +13684,7 @@ function renderCode(el, s) {
         <div class="ide-tree">${treeRows('Documents', 0)}</div>`;
       side.querySelectorAll('[data-file]').forEach(x => x.onclick = () => openTab(x.dataset.file));
       side.querySelectorAll('[data-dir]').forEach(x => {
-        x.onclick = () => { ideExpanded[x.dataset.dir] = !ideExpanded[x.dataset.dir]; persistIde(P); refreshSidebar(); };
+        x.onclick = () => { ideExpanded[x.dataset.dir] = !ideExpanded[x.dataset.dir]; persistIde(); refreshSidebar(); };
         x.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); treeCtx(x.dataset.dir, true, e); };
       });
       side.querySelectorAll('[data-file]:not([data-oe])').forEach(x => {
@@ -13326,7 +13692,7 @@ function renderCode(el, s) {
       });
       side.querySelectorAll('[data-wsact]').forEach(x => x.onclick = e => {
         e.stopPropagation();
-        if (x.dataset.wsact === 'collapse') { ideExpanded = { Documents: true }; persistIde(P); refreshSidebar(); return; }
+        if (x.dataset.wsact === 'collapse') { ideExpanded = { Documents: true }; persistIde(); refreshSidebar(); return; }
         ideTreeEdit = { mode: x.dataset.wsact, dir: 'Documents' };
         refreshSidebar();
       });
@@ -13363,7 +13729,7 @@ function renderCode(el, s) {
       <span class="st-it" id="ideProbBtn" title="${nErr + nWarn ? `${nErr} error(s), ${nWarn} warning(s)` : 'No Problems'}">${fi('close', 11)} ${nErr} ${fi('info', 11)} ${nWarn}</span>
       <span class="st-it" id="ideLnCol" style="margin-left:auto" title="Go to Line/Column">${P.open ? lnCol : ''}</span>
       ${P.open ? `<span class="st-it">Spaces: 2</span><span class="st-it">UTF-8</span><span class="st-it">CRLF</span>
-      <span class="st-it">${langDisplayName(idePathName(P.open))}</span>` : ''}
+      <span class="st-it" id="ideLanguage">${esc(codeLanguage(P.open)?.name || 'Plain Text')}</span>` : ''}
       <span class="st-it" id="ideBell" title="Notifications">${fi('info', 12)}</span>`;
     st.querySelector('#ideLnCol').onclick = () => { if (P.open) openVsPalette(el, ':'); };
     st.querySelector('#ideProbBtn').onclick = () => togglePanel('problems');
@@ -13436,7 +13802,7 @@ function renderCode(el, s) {
         refreshPanel();
       };
     }
-    pe.querySelectorAll('[data-ptab]').forEach(x => x.onclick = () => { idePanel = x.dataset.ptab; persistIde(P); refreshPanel(); });
+    pe.querySelectorAll('[data-ptab]').forEach(x => x.onclick = () => { idePanel = x.dataset.ptab; persistIde(); refreshPanel(); });
     const pc = pe.querySelector('#idePClose');
     if (pc) pc.onclick = () => togglePanel(idePanel);
   };
@@ -13458,13 +13824,8 @@ function renderCode(el, s) {
         const dir = idePathDir(ed.path), oldName = idePathName(ed.path);
         if (nv !== oldName && !fsList(store.get().fs, dir).some(x => x.name === nv)) {
           store.set(st => withDir(st, dir, ch => { const f = ch.find(x => x.name === oldName); if (f) { f.name = nv; f.mtime = Date.now(); } }));
-          const np = dir + '/' + nv;
-          if (ideBuffers[ed.path] !== undefined) { ideBuffers[np] = ideBuffers[ed.path]; delete ideBuffers[ed.path]; }
-          if (cmStates[ed.path]) { cmStates[np] = cmStates[ed.path]; delete cmStates[ed.path]; }
-          P.tabs = P.tabs.map(t => t === ed.path ? np : t);
-          if (P.open === ed.path) P.open = np;
           ideOut(`Renamed ${oldName} \u2192 ${nv}`);
-          persistIde(P);
+          persistIde();
         }
       } else {
         if (!fsList(store.get().fs, ed.dir).some(x => x.name === nv)) {
@@ -13503,10 +13864,7 @@ function renderCode(el, s) {
     const dir = idePathDir(path), name = idePathName(path);
     rbDelete([{ name, dir }], { silent: true });   // ADR-20: qua pipeline
     ideOut(`Deleted ${path} (moved to Recycle Bin)`);
-    if (P.tabs.includes(path)) { delete ideBuffers[path]; delete cmStates[path];
-      P.tabs = P.tabs.filter(t => t !== path);
-      if (P.open === path) { P.open = P.tabs[P.tabs.length - 1] ?? null; mountEditorState(); } }
-    persistIde(P); refreshAll();
+    persistIde(); refreshAll();
   }
 
   // ─────────── search panel (workspace-wide + replace) ───────────
@@ -13554,26 +13912,22 @@ function renderCode(el, s) {
         if (!n) continue;
         total += n;
         const newText = text.split(q).join(rep);
-        if (P.tabs.includes(path)) {
-          // buffer đang mở → sửa buffer (dirty derived), giữ undo qua transaction
-          ideBuffers[path] = newText;
-          if (cmStates[path]) {
-            const st0 = cmStates[path];
-            cmStates[path] = st0.update({ changes: { from: 0, to: st0.doc.length, insert: newText } }).state;
-          }
-          if (P.open === path && cmView) cmView.dispatch({ changes: { from: 0, to: cmView.state.doc.length, insert: newText } });
+        const key = ideKey(path);
+        if (ideBuffers[key] !== undefined) {
+          if (P.open === key && cmView) cmView.dispatch({ changes: { from: 0, to: cmView.state.doc.length, insert: newText } });
+          else ideWriteBuffer(key, newText);
         } else {
           // file chưa mở → ghi disk trực tiếp (VS Code behavior với Replace All ngoài editor)
           store.set(st => withDir(st, idePathDir(path), ch => {
             const f = ch.find(x => x.type !== 'folder' && x.name === idePathName(path));
-            if (f) { f.content = newText; f.mtime = Date.now(); }
+            if (f) fsWriteContent(f, newText);
           }));
         }
       }
       ideOut(`Replaced ${total} occurrence${total === 1 ? '' : 's'} of "${q}" in ${paths.length} file${paths.length === 1 ? '' : 's'}`);
       doSearch(); refreshTabs();   // KHÔNG rebuild sidebar — giữ query/results (VS Code)
     };
-    if (!ideSearchQ) setTimeout(() => sIn.focus(), 30);
+    if (!ideSearchQ) setTimeout(() => { if (focusedWinId === winIdOfEl(el)) sIn.focus(); }, 30);
   }
 
   // ─────────── editor (create-once + EditorState cache) ───────────
@@ -13593,7 +13947,7 @@ function renderCode(el, s) {
       CM.EditorView.updateListener.of(u => {
         if (u.docChanged && P.open) {
           const wasDirty = ideIsDirty(P.open);
-          ideBuffers[P.open] = u.state.doc.toString();
+          ideWriteBuffer(P.open, u.state.doc.toString(), el, u.changes);
           if (ideIsDirty(P.open) !== wasDirty) { refreshTabs(); refreshSidebar(); }   // dirty dot LIVE
         }
         if (u.selectionSet || u.docChanged) {
@@ -13613,8 +13967,12 @@ function renderCode(el, s) {
     return cmStates[path];
   }
   function applyLang(path) {
-    loadLangByKey(langKeyOf(idePathName(path))).then(ext => {
-      if (P.open === path && cmView) cmView.dispatch({ effects: cmLangComp.reconfigure(ext || []) });
+    const view = cmView;
+    codeLanguageSupport(path).then(ext => {
+      if (P.open !== path || cmView !== view || !view?.dom.isConnected) return;
+      view.dispatch({ effects: cmLangComp.reconfigure(ext || []) });
+      const status = el.querySelector('#ideLanguage');
+      if (status) status.textContent = codeLanguage(path)?.name || 'Plain Text';
     });
   }
   // mount/refresh editor cho P.open hiện tại (watermark khi 0 tab)
@@ -13644,7 +14002,7 @@ function renderCode(el, s) {
         cmView.dispatch({ selection: { anchor: from, head: to }, scrollIntoView: true });
       } catch { /* line out of range sau khi file đổi */ }
     }
-    setTimeout(() => cmView && cmView.focus(), 30);
+    setTimeout(() => { if (focusedWinId === winIdOfEl(el)) cmView?.focus(); }, 30);
   }
   // ═══ Editor Find / Replace THẬT trên CodeMirror (Ctrl+F / Ctrl+H) ═══
   function ideFindOpen(withReplace) {
@@ -13730,110 +14088,177 @@ function renderCode(el, s) {
     return false;
   });
   function mountFallback() {
-    if (!P.open) { host.innerHTML = '<div class="ide-watermark"><div><span>Loading editor\u2026</span></div></div>'; return; }
+    if (!P.open) { host.innerHTML = `<div class="ide-watermark"><div><span class="ide-load-status">${cmLoading ? 'Loading editor…' : 'Plain text editor'}</span></div></div>`; return; }
     host.innerHTML = `<textarea class="ide-fallback" spellcheck="false">${escT(ideBufferText(P.open))}</textarea>
-      <div style="position:absolute;right:10px;top:6px;font-size:10px;color:#8a97a8">\u0111ang t\u1ea3i CodeMirror\u2026</div>`;
+      <div class="ide-load-status" style="position:absolute;right:10px;top:6px;font-size:10px;color:var(--app-muted)">${cmLoading ? 'Loading editor…' : 'Plain text editor'}</div>`;
     const ta = host.querySelector('textarea');
-    ta.onkeydown = e => e.stopPropagation();
-    ta.oninput = () => { ideBuffers[P.open] = ta.value; refreshTabs(); refreshSidebar(); };
+    ta.oninput = () => { ideWriteBuffer(P.open, ta.value, el); refreshTabs(); refreshSidebar(); };
   }
 
   // ─────────── tab ops (source of truth: P.tabs/P.open/ideBuffers) ───────────
+  function syncBuffer(path, text, changes) {
+    if (!P.tabs.includes(path)) return;
+    const current = path === P.open ? cmView : null;
+    const state = current?.state ?? cmStates[path];
+    if (state && state.doc.toString() !== text) {
+      const update = {
+        changes: changes?.length === state.doc.length ? changes : { from: 0, to: state.doc.length, insert: text },
+        annotations: CM.Transaction.addToHistory.of(false),
+      };
+      if (current) current.dispatch(update);
+      else cmStates[path] = state.update(update).state;
+    }
+    if (path === P.open) {
+      const field = host.querySelector('.ide-fallback');
+      if (field && field.value !== text) field.value = text;
+    }
+    refreshTabs();
+  }
+  const ideOpenElsewhere = path => winsOfApp('code').some(id => {
+    const other = ideStateOf(id);
+    return other !== P && other.tabs.includes(path);
+  });
   function snapshotCurrent() { if (cmView && P.open) cmStates[P.open] = cmView.state; }
   function openTab(path, sel) {
     snapshotCurrent();
-    if (ideBuffers[path] === undefined) ideBuffers[path] = ideDiskText(path) ?? '';
+    path = ideKey(path, true);
+    if (ideBuffers[path] === undefined) {
+      const target = ideFile(path);
+      ideBuffers[path] = target ? ideAcceptDisk(path, target.file) : '';
+      if (!target) ideSavedText.set(path, '');
+    }
     if (!P.tabs.includes(path)) { P.tabs.push(path); ideOut('Opened ' + path); }
     P.open = path;
     if (ideActivity !== 'explorer' && ideActivity !== 'search') ideActivity = 'explorer';
-    audio.click(); persistIde(P);
+    audio.click(); persistIde();
     mountEditorState(sel); refreshAll();
   }
   async function closeTab(path) {
     if (!path) return;
-    if (ideIsDirty(path)) {
+    if (ideIsDirty(path) && !ideOpenElsewhere(path)) {
       const v = await w11Dialog({ title: appAssocName('code'), icon: 'info',
         body: `Do you want to save the changes you made to <b>${esc(idePathName(path))}</b>?<br><br><small>Your changes will be lost if you don't save them.</small>`,
         buttons: [{ label: 'Save', primary: true, value: 'save' }, { label: "Don't Save", value: 'nosave' }, { label: 'Cancel', value: 'cancel' }] });
       if (v === 'cancel' || v === undefined) return;
-      if (v === 'save') { await save(path); if (ideIsDirty(path)) return; }   // Save As bị hủy → giữ tab
+      if (v === 'save') {
+        const saved = await save(path);
+        if (!saved) return;
+        path = saved;
+      }
     }
     snapshotCurrent();
-    delete ideBuffers[path]; delete cmStates[path];
+    if (!ideOpenElsewhere(path)) { delete ideBuffers[path]; ideSavedText.delete(path); }
+    delete cmStates[path];
     P.tabs = P.tabs.filter(t => t !== path);
     if (P.open === path) P.open = P.tabs[P.tabs.length - 1] ?? null;
-    audio.click(); persistIde(P);
+    audio.click(); persistIde();
     mountEditorState(); refreshAll();
   }
   function newUntitled() {
+    snapshotCurrent();
     const path = 'untitled:Untitled-' + (ideUntitledN++);
     ideBuffers[path] = '';
+    ideSavedText.set(path, '');
     P.tabs.push(path); P.open = path;
-    persistIde(P); mountEditorState(); refreshAll();
+    persistIde(); mountEditorState(); refreshAll();
   }
 
   // ─────────── save (path thật; readonly/untitled → Save As) ───────────
   async function save(path = P.open) {
     if (!path) return;
     snapshotCurrent();
-    const dir = idePathDir(path);
-    if (ideIsUntitled(path) || ideDiskText(path) === null || !fsWritable(dir)) return saveAs(path);
-    store.set(st => withDir(st, dir, ch => {
-      const f = ch.find(x => x.type !== 'folder' && x.name === idePathName(path));
-      if (f) { f.content = ideBuffers[path] ?? ''; f.mtime = Date.now(); }
-    }));
-    ideOut('Saved ' + path);
-    audio.click(); persistIde(P);
+    const target = ideFile(path);
+    if (!target || !fsWritable(target.dir)) return saveAs(path);
+    if (!ideIsDirty(path)) return path;
+    const ref = ideRefs.get(path);
+    if (ref && ref.revision !== fsRevision(target.file)) {
+      return saveConflict(target.file.name, () => saveAs(path, conflictName(target.file.name)));
+    }
+    const text = ideBufferText(path);
+    if (!commitDocument(target.dir, target.file.name, text)) return;
+    ideAcceptDisk(path, target.file);
+    ideOut('Saved ' + target.dir + '/' + target.file.name);
+    audio.click(); persistIde();
     refreshTabs(); refreshSidebar(); refreshStatus();
+    return path;
   }
-  async function saveAs(path = P.open) {
+  async function saveAs(path = P.open, suggestedName) {
     if (!path) return;
     snapshotCurrent();
     const defName = ideIsUntitled(path) ? idePathName(path).replace(/^Untitled-(\d+)$/, 'untitled-$1.txt') : idePathName(path);
     const res = await w11Dialog({ title: 'Save As', icon: 'file',
-      body: '<div style="margin-bottom:6px;color:#5f6b78">Save in: <b>C:\\Users\\user\\Documents</b></div>File name:',
-      input: { value: defName, select: 'stem' },
+      body: `${ideRefs.has(path) && !ideFile(path) ? '<p>The original file is missing. Save your edits to another file.</p>' : ''}<div style="margin-bottom:6px;color:var(--app-muted)">Save in: <b>C:\\Users\\user\\Documents</b></div>File name:`,
+      input: { value: suggestedName || defName, select: 'stem' },
       buttons: [{ label: 'Save', primary: true, value: 'ok' }, { label: 'Cancel', value: 'cancel' }] });
-    if (res.value !== 'ok' || !res.input.trim() || INVALID_FN.test(res.input.trim())) return;
+    if (res.value !== 'ok') return;
     const name = res.input.trim();
     const newPath = 'Documents/' + name;
-    store.set(st => withDir(st, 'Documents', ch => {
-      const ex = ch.find(x => x.type !== 'folder' && x.name === name);
-      if (ex) { ex.content = ideBuffers[path] ?? ''; ex.mtime = Date.now(); }
-      else ch.push({ name, type: 'file', content: ideBuffers[path] ?? '', mtime: Date.now() });
-    }));
-    if (newPath !== path) {
-      ideBuffers[newPath] = ideBuffers[path] ?? '';
-      delete ideBuffers[path];
-      if (cmStates[path]) { cmStates[newPath] = cmStates[path]; delete cmStates[path]; }
-      P.tabs = P.tabs.map(t => t === path ? newPath : t);
-      if (P.open === path) { P.open = newPath; applyLang(newPath); }
+    const error = validateRename(name);
+    if (error) {
+      await w11Dialog({ title: 'Save As', body: esc(error),
+        buttons: [{ label: 'OK', primary: true, value: 'ok' }] });
+      return;
+    }
+    const existing = fsResolve(store.get().fs, newPath);
+    const existingRevision = fsRevision(existing);
+    if (existing && (existing !== ideFile(path)?.file || ideRefs.get(path)?.revision !== existingRevision)) {
+      if (existing.type === 'folder') {
+        await w11Dialog({ title: 'Save As', body: `A folder named <b>${esc(name)}</b> already exists.`,
+          buttons: [{ label: 'OK', primary: true, value: 'ok' }] });
+        return;
+      }
+      const overwrite = await w11Dialog({ title: 'Confirm Save As',
+        body: `<b>${esc(name)}</b> already exists. Replace it?`,
+        buttons: [{ label: 'Replace', primary: true, value: true }, { label: 'Cancel', value: false }] });
+      if (!overwrite) return;
+    }
+    if ((fsResolve(store.get().fs, newPath) || null) !== existing || fsRevision(existing) !== existingRevision) {
+      showToast({ title: 'VS Code', body: 'The destination changed. Your draft is still open.' });
+      return;
+    }
+    const destination = ideKey(newPath);
+    if (destination !== path && ideIsDirty(destination)) {
+      showToast({ title: 'VS Code', body: 'The destination has unsaved edits. Choose another file name.' });
+      return;
+    }
+    const text = ideBufferText(path);
+    const saved = commitDocument('Documents', name, text);
+    if (!saved) return;
+    const key = ideKey(newPath, true);
+    ideAcceptDisk(key, saved);
+    if (key !== path) {
+      ideWriteBuffer(key, text, el);
+      if (!ideOpenElsewhere(path)) { delete ideBuffers[path]; ideSavedText.delete(path); }
+      if (cmStates[path]) { cmStates[key] = cmStates[path]; delete cmStates[path]; }
+      P.tabs = [...new Set(P.tabs.map(t => t === path ? key : t))];
+      if (P.open === path) { P.open = key; applyLang(key); }
     }
     ideOut('Saved ' + newPath);
-    audio.click(); persistIde(P);
+    audio.click(); persistIde();
     refreshAll();
+    return key;
   }
 
   // ─────────── view toggles ───────────
   function togglePanel(id) {
     idePanel = idePanel === id ? null : id;
-    persistIde(P); refreshPanel();
+    persistIde(); refreshPanel();
     if (!idePanel && cmView) cmView.focus();
   }
-  function toggleSidebar() { ideSidebarOn = !ideSidebarOn; persistIde(P); refreshSidebar(); }
+  function toggleSidebar() { ideSidebarOn = !ideSidebarOn; persistIde(); refreshSidebar(); }
   function toggleWrap() {
     ideWrap = !ideWrap;
     if (cmView && CM) cmView.dispatch({ effects: cmWrapComp.reconfigure(ideWrap ? CM.EditorView.lineWrapping : []) });
     // states cache khác giữ config cũ → rebuild lazily: xóa cache trừ tab đang mở
     for (const k of Object.keys(cmStates)) if (k !== P.open) delete cmStates[k];
     if (cmView && P.open) cmStates[P.open] = cmView.state;
-    persistIde(P);
+    persistIde();
     ideOut('Word wrap: ' + (ideWrap ? 'on' : 'off'));
   }
   function setActivity(id) {
     if (ideActivity === id && ideSidebarOn) { ideSidebarOn = false; }   // VS Code: click lại = toggle
     else { ideActivity = id; ideSidebarOn = true; }
-    persistIde(P); refreshSidebar(); refreshActbar();
+    persistIde(); refreshSidebar(); refreshActbar();
   }
   function gotoLine(n) {
     if (!cmView) return;
@@ -13845,7 +14270,7 @@ function renderCode(el, s) {
   }
 
   // API cho palette + external refresh (ADR-8: một object, không handler rải rác)
-  el.__ideApi = { refreshAll, refreshPanel, openTab, closeTab, newUntitled, save, saveAs,
+  el.__ideApi = { refreshAll, refreshPanel, syncBuffer, openTab, closeTab, newUntitled, save, saveAs,
     togglePanel, toggleSidebar, toggleWrap, setActivity, gotoLine };
 
   // ─────────── command routing tại .ide ROOT (không phụ thuộc focus editor) ───────────
@@ -13968,11 +14393,12 @@ function renderCode(el, s) {
   mountEditorState();
   refreshAll();
 }
-// ═══ ADR-44: CẦU NỐI PHÍM MỨC CỬA SỔ (dùng chung cho mọi app) ═══
-// focusWin() (ADR-31) đặt DOM focus vào `.app-body`. App nào gắn phím ở control BÊN TRONG
-// thì phím rơi vào `.app-body` và CHẾT IM LẶNG (đã cắn Notepad-ADR38, Calculator-ADR43).
-// Cầu nối này chỉ CHUYỂN FOCUS + PHÁT LẠI sự kiện cho control đó — không tự xử lý logic,
-// nên không nhân đôi ký tự và không đổi hành vi sẵn có.
+// Route window focus to the control that handles keyboard input.
+function appKeyBridge(body, getTarget) {
+  body.onfocus = () => getTarget()?.focus({ preventScroll: true });
+  if (document.activeElement === body ||
+      (document.activeElement === document.body && focusedWinId === winIdOfEl(body))) body.onfocus();
+}
 
 
 ﻿// ============================================================
@@ -14081,6 +14507,8 @@ function toggleStartMenu() {
   if (!startOpen) { startAllApps = false; startRecExpanded = false; }
   startOpen = !startOpen; searchOpen = false;
   renderShell();
+  if (startOpen) startMenu.querySelector('#smSearch')?.focus({ preventScroll: true });
+  else document.getElementById('tbStart').focus({ preventScroll: true });
 }
 // Ctrl+Esc = mở Start (Windows legacy shortcut).
 // ADR-31: qua registry, scope 'shell'. Trước đây đăng ký CAPTURE nên chạy trước
@@ -14168,7 +14596,7 @@ function renderStartMenu() {
   const recent = recentAll.slice(0, startRecExpanded ? 10 : 4);
   const relTime = t => clockRelative(t, 'ago-short');   // ADR-30
   startMenu.innerHTML = `
-    <input id="smSearch" placeholder="Search for apps, settings, and documents">
+    <input id="smSearch" aria-label="Search for apps, settings, and documents" placeholder="Search for apps, settings, and documents">
     <div class="sm-label" style="display:flex;align-items:center">Pinned
       <button class="sm-back" id="smAllApps" style="margin-left:auto">All apps ${fi('chevR', 10)}</button></div>
     <div class="sm-grid">${pinnedOrder.filter(id => APPS[id]).map(pin).join('')}</div>
@@ -14178,7 +14606,7 @@ function renderStartMenu() {
       ${recent.length ? recent.map(r => `
         <button class="sm-recitem" data-np="${escT(r.name)}" data-npdir="${escT(r.dir)}">${ffile(r.name, 20)}
           <span>${esc(r.name)}<small>${relTime(r.t)}</small></span></button>`).join('')
-      : '<p style="color:#98a3b3;font-size:11.5px;padding:4px 8px">Recently opened files will show up here.</p>'}
+      : '<p class="sm-empty">Recently opened files will show up here.</p>'}
     </div>
     <div class="sm-footer">
       <button class="sm-user" id="smUser"><div class="av">U</div> user</button>
@@ -14187,11 +14615,13 @@ function renderStartMenu() {
   // ADR-10: SEARCH ENTRY — click/gõ vào box → chuyển Search mode (cơ chế shell sẵn có)
   const smS = startMenu.querySelector('#smSearch');
   smS.onclick = () => startToSearch('');
+  smS.oninput = e => { if (!e.isComposing) startToSearch(smS.value); };
+  smS.oncompositionend = () => startToSearch(smS.value);
   smS.onkeydown = e => {
     e.stopPropagation();
-    if (e.key === 'Escape') { startOpen = false; renderShell(); return; }
+    if (e.isComposing) return;
+    if (e.key === 'Escape') { e.preventDefault(); dismissStartSurface(); document.getElementById('tbStart').focus(); return; }
     if (e.key === 'ArrowDown') { e.preventDefault(); startMenu.querySelector('.sm-app')?.focus(); return; }
-    if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) { e.preventDefault(); startToSearch(e.key); }
   };
   // ADR-10: Recommended More/Less
   const recMore = startMenu.querySelector('#smRecMore');
@@ -14277,7 +14707,7 @@ function wireStartKeyboard() {
     const t = e.target;
     if (t instanceof HTMLInputElement) return;   // search box tự xử lý
     // type-to-search: printable char → Search mode với query = char (Win11)
-    if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    if (e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault(); e.stopPropagation();
       startToSearch(e.key);
       return;
@@ -14291,11 +14721,12 @@ function wireStartKeyboard() {
     const cur = items.indexOf(document.activeElement);
     let nx = cur;
     const isPin = document.activeElement?.classList?.contains('sm-app');
-    const COLS = 6;   // .sm-grid 6 cột
+    const grid = startMenu.querySelector('.sm-grid');
+    const cols = grid ? getComputedStyle(grid).gridTemplateColumns.split(' ').length : 1;
     if (e.key === 'ArrowRight') nx = cur < 0 ? 0 : Math.min(items.length - 1, cur + 1);
     else if (e.key === 'ArrowLeft') nx = cur < 0 ? 0 : Math.max(0, cur - 1);
-    else if (e.key === 'ArrowDown') nx = cur < 0 ? 0 : Math.min(items.length - 1, cur + (isPin ? COLS : 1));
-    else if (e.key === 'ArrowUp') nx = cur < 0 ? 0 : Math.max(0, cur - (isPin ? COLS : 1));
+    else if (e.key === 'ArrowDown') nx = cur < 0 ? 0 : Math.min(items.length - 1, cur + (isPin ? cols : 1));
+    else if (e.key === 'ArrowUp') nx = cur < 0 ? 0 : Math.max(0, cur - (isPin ? cols : 1));
     items[nx]?.focus();
   };
 }

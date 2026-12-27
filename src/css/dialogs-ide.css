@@ -27,9 +27,10 @@
 .nc-empty{color:#8a95a3;font-size:11.5px;padding:6px 4px 10px}
 
 .cal-flyout{position:absolute;right:12px;bottom:56px;width:300px;z-index:60;
+  max-width:calc(100% - 24px);max-height:calc(100% - 64px);
   background:#242830;
   border:1px solid rgba(255,255,255,.09);border-radius:8px;color:#f0f3f7;
-  box-shadow:0 16px 50px rgba(0,0,0,.55);overflow:hidden;
+  box-shadow:0 16px 50px rgba(0,0,0,.55);overflow:auto;
   opacity:0;transform:translateY(14px);transition:opacity .16s cubic-bezier(.1,.9,.2,1),transform .18s cubic-bezier(.1,.9,.2,1)}
 .cal-flyout.open{opacity:1;transform:none}
 .cal-head{padding:12px 18px;font-size:13px;border-bottom:1px solid rgba(255,255,255,.08)}
@@ -65,10 +66,9 @@
 
 .app-window{box-shadow:0 14px 50px rgba(0,0,0,.5)}
 .app-window.inactive{box-shadow:0 6px 20px rgba(0,0,0,.28)}
-.app-window.inactive .app-title span{color:rgba(26,31,38,.45)}
-.app-window.dark.inactive .app-title span{color:rgba(204,204,204,.4)}
+.app-window.inactive .app-title span{color:var(--app-muted)}
 .app-window.inactive .app-title .fic{opacity:.55}
-.app-window.inactive .cap{opacity:.5}
+.app-window.inactive .cap{color:var(--app-muted)}
 
 .fic{vertical-align:middle;flex:0 0 auto}
 .app-title .fic{margin-right:0}

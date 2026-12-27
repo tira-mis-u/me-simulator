@@ -194,6 +194,17 @@ export function fsRead(fsObj, path) {
   return node.content ?? '';
 }
 
+export function fsRevision(file) {
+  return file?.revision ?? 0;
+}
+
+export function fsWriteContent(file, content, mtime = Date.now()) {
+  if (file.content === content) return;
+  file.content = content;
+  file.mtime = mtime;
+  file.revision = fsRevision(file) + 1;
+}
+
 // fsWrite: ghi nội dung, tạo file nếu chưa có
 export function fsWrite(fsObj, path, content) {
   const cp = fsCanon(path);
@@ -202,8 +213,7 @@ export function fsWrite(fsObj, path, content) {
   if (parts.length === 1) {
     // root entry
     if (!fsObj[cp]) fsObj[cp] = { type: 'file', content: '' };
-    fsObj[cp].content = content;
-    fsObj[cp].mtime = Date.now();
+    fsWriteContent(fsObj[cp], content);
     return true;
   }
   const dirPath = parts.slice(0, -1).join('/');
@@ -215,8 +225,7 @@ export function fsWrite(fsObj, path, content) {
     file = { name: fileName, type: 'file', content: '' };
     dir.children.push(file);
   }
-  file.content = content;
-  file.mtime = Date.now();
+  fsWriteContent(file, content);
   return true;
 }
 
@@ -269,18 +278,120 @@ export function fsMove(fsObj, srcPath, destDirPath, newName) {
   return true;
 }
 
+export function fsCloneEntry(entry) {
+  const copy = structuredClone(entry);
+  const clearId = item => {
+    delete item.documentId;
+    delete item.revision;
+    item.children?.forEach(clearId);
+  };
+  clearId(copy);
+  return copy;
+}
+
 // fsCopyInto: copy node vào thư mục đích
 export function fsCopyInto(srcNode, destDirNode) {
   if (!srcNode || !destDirNode || !destDirNode.children) return false;
-  const copy = JSON.parse(JSON.stringify(srcNode));
-  destDirNode.children.push(copy);
+  destDirNode.children.push(fsCloneEntry(srcNode));
   return true;
+}
+
+function transferCopyName(children, name) {
+  const dot = name.lastIndexOf('.');
+  const base = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : '';
+  let n = 1, candidate = base + ' - Copy' + ext;
+  while (children.some(file => file.name === candidate)) candidate = `${base} - Copy (${++n})${ext}`;
+  return candidate;
+}
+
+// Keep object identities so undo can distinguish a transferred file from a later file with the same name.
+export function fsTransfer(fs, entries, toDir, { copy, mode = 'keepboth', conflicts = new Map() }) {
+  toDir = fsCanon(toDir);
+  const destination = fsResolve(fs, toDir);
+  if (!destination?.children || !fsWritable(toDir) || toDir === 'Trash') return [];
+  const applied = [];
+  for (const { f, dir } of entries) {
+    const fromDir = fsCanon(dir);
+    const source = fsResolve(fs, fromDir);
+    if (!f || f.system || f.virtual || fromDir === 'Trash') continue;
+    if (!copy && (!fsWritable(fromDir) || source === destination || !source?.children?.includes(f))) continue;
+    const fromPath = fromDir + '/' + f.name;
+    if (f.type === 'folder' && (toDir === fromPath || toDir.startsWith(fromPath + '/'))) continue;
+
+    const oldName = f.name;
+    const existing = destination.children.find(file => file.name === oldName);
+    const confirmed = conflicts.get(oldName);
+    const sameConflict = !!existing && confirmed?.file === existing && confirmed.mtime === existing.mtime;
+    if (sameConflict && mode === 'skip') continue;
+    const replaced = sameConflict && mode === 'replace' && !existing.system && existing.type === 'file' && f.type === 'file'
+      ? existing : null;
+    const name = existing && !replaced ? transferCopyName(destination.children, oldName) : oldName;
+    const file = copy ? fsCloneEntry(f) : source.children.splice(source.children.indexOf(f), 1)[0];
+    if (replaced) destination.children.splice(destination.children.indexOf(replaced), 1);
+    file.name = name;
+    delete file.__dir;
+    destination.children.push(file);
+    applied.push({ copy, fromDir, toDir, oldName, name, file, replaced, replacedMtime: replaced?.mtime });
+  }
+  return applied;
+}
+
+export function fsReplayTransfer(fs, records, undo) {
+  const applied = [];
+  for (const entry of undo ? [...records].reverse() : records) {
+    const { copy, fromDir, toDir, oldName, name, file, replaced, replacedMtime } = entry;
+    const source = fsResolve(fs, fromDir)?.children;
+    const destination = fsResolve(fs, toDir)?.children;
+    if (!destination || (!copy && !source)) continue;
+    if (undo) {
+      if (file.name !== name || !destination.includes(file) ||
+          (replaced && destination.some(item => item !== file && item.name === replaced.name)) ||
+          (!copy && source.some(item => item.name === oldName))) continue;
+      destination.splice(destination.indexOf(file), 1);
+      if (replaced) destination.push(replaced);
+      if (!copy) { file.name = oldName; source.push(file); }
+    } else {
+      const collision = destination.find(item => item.name === name) || null;
+      if (collision !== replaced || destination.includes(file) ||
+          (replaced && replaced.mtime !== replacedMtime) ||
+          (!copy && (file.name !== oldName || !source.includes(file)))) continue;
+      if (!copy) source.splice(source.indexOf(file), 1);
+      if (replaced) destination.splice(destination.indexOf(replaced), 1);
+      file.name = name;
+      destination.push(file);
+    }
+    applied.push(entry);
+  }
+  return undo ? applied.reverse() : applied;
 }
 
 // fsList: liệt kê children của path
 export function fsList(fsObj, path) {
   const n = fsResolve(fsObj, path);
   return n ? (n.children || []) : [];
+}
+
+export function fsLocateFile(fs, { dir, name, id }) {
+  const here = dir === 'Trash' ? null : fsResolve(fs, dir + '/' + name);
+  if (here?.type === 'file' && (!id || here.documentId === id)) return { dir, file: here };
+  if (!id) return null;
+  const find = (items, folder) => {
+    for (const file of items) {
+      if (file.type === 'file' && file.documentId === id) return { dir: folder, file };
+      if (file.type === 'folder' && file.children?.length) {
+        const found = find(file.children, folder + '/' + file.name);
+        if (found) return found;
+      }
+    }
+    return null;
+  };
+  for (const [root, entry] of Object.entries(fs)) {
+    if (root === 'Trash' || !entry.children) continue;
+    const found = find(entry.children, root);
+    if (found) return found;
+  }
+  return null;
 }
 
 // fsParent: path cha (chuỗi Up đúng Windows)
@@ -387,6 +498,41 @@ let _uiSaveTimer = null;
 let _uiLoaded = false;
 let _uiDirtyBeforeLoad = false;
 const _uiPreLoadWrites = new Set();
+const DRAFT_KEYS = ['npSession', 'ideState', 'ptSession', 'phState', 'phDrafts'];
+let draftDB;
+let draftStamp = 0;
+let recoveredDrafts;
+
+// LocalStorage and IndexedDB have separate storage limits.
+export async function restoreDraftBackup() {
+  try {
+    draftDB = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('me-sim-drafts', 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('recovery');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+      request.onblocked = () => reject(new Error('Draft storage is blocked'));
+    });
+    recoveredDrafts = await new Promise((resolve, reject) => {
+      const request = draftDB.transaction('recovery').objectStore('recovery').get('editors');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  } catch (error) {
+    console.warn('[state] draft recovery unavailable:', error);
+  }
+}
+
+function backupDrafts() {
+  const failed = () => globalThis.dispatchEvent?.(new Event('draft-backup-failed'));
+  try {
+    const editors = Object.fromEntries(DRAFT_KEYS.filter(key => Object.hasOwn(_uiState, key)).map(key => [key, _uiState[key]]));
+    if (!Object.keys(editors).length) return;
+    const tx = draftDB.transaction('recovery', 'readwrite');
+    tx.onabort = failed;
+    tx.objectStore('recovery').put({ stamp: draftStamp, editors }, 'editors');
+  } catch { failed(); }
+}
 
 export function uiGet(key, def) {
   const v = _uiState[key];
@@ -401,10 +547,13 @@ export function uiSet(key, val) {
 }
 
 function _uiFlush() {
+  clearTimeout(_uiSaveTimer);
+  _uiSaveTimer = null;
   if (!_uiLoaded) { _uiDirtyBeforeLoad = true; return; }
+  draftStamp = Math.max(Date.now(), draftStamp + 1);
   try {
-    localStorage.setItem(UI_SAVE_KEY, JSON.stringify(_uiState));
-  } catch (e) { /* quota exceeded — bỏ qua */ }
+    localStorage.setItem(UI_SAVE_KEY, JSON.stringify({ ..._uiState, draftStamp }));
+  } catch { backupDrafts(); }
 }
 
 // ---------- REACTIVE STORE ----------
@@ -412,6 +561,82 @@ let _listeners = new Set();
 let _state = initialState();
 let _derivedCache = null;
 let _persistTimer = null;
+
+function queuePersist() {
+  clearTimeout(_persistTimer);
+  _persistTimer = setTimeout(persistState, 400);
+}
+
+export function fsFileRef(dir, name) {
+  dir = fsCanon(dir);
+  const located = fsLocateFile(_state.fs, { dir, name });
+  if (!located) return { dir, name };
+  const { file } = located;
+  if (!file.documentId) {
+    file.documentId = crypto.getRandomValues(new Uint32Array(4)).join('-');
+    queuePersist();
+  }
+  return { dir, name, id: file.documentId, revision: fsRevision(file) };
+}
+
+// Commit before marking an editor clean or notifying other windows.
+export function saveDocument(dir, name, content, mtime = Date.now()) {
+  const entries = fsResolve(_state.fs, dir)?.children;
+  if (!entries || !fsWritable(dir) || dir === 'Trash') return { saved: false };
+  const existing = entries.find(entry => entry.name === name);
+  if (existing && existing.type !== 'file') return { saved: false };
+  const file = existing || { name, type: 'file' };
+  const before = { ...file };
+  if (!existing) entries.push(file);
+  fsWriteContent(file, content, mtime);
+  if (!file.documentId) file.documentId = crypto.getRandomValues(new Uint32Array(4)).join('-');
+  const result = commitFileChange(() => {
+    if (existing) {
+      for (const key of ['content', 'mtime', 'revision', 'documentId']) {
+        if (Object.hasOwn(before, key)) file[key] = before[key];
+        else delete file[key];
+      }
+    } else entries.pop();
+  });
+  return result.saved ? { saved: true, file } : result;
+}
+
+export function saveNewEntries(dir, entries) {
+  const children = fsResolve(_state.fs, dir)?.children;
+  if (!children || !fsWritable(dir) || dir === 'Trash' || !entries.length) return { saved: false };
+  const used = new Set(children.map(file => file.name));
+  for (const entry of entries) {
+    if (used.has(entry.name)) return { saved: false };
+    used.add(entry.name);
+  }
+  const start = children.length;
+  children.push(...entries);
+  return commitFileChange(() => { children.length = start; });
+}
+
+export function saveTransfer(entries, dir, options) {
+  const records = fsTransfer(_state.fs, entries, dir, options);
+  if (!records.length) return { saved: true, records };
+  const result = commitFileChange(() => fsReplayTransfer(_state.fs, records, true));
+  return result.saved ? { ...result, records } : result;
+}
+
+function commitFileChange(rollback) {
+  try {
+    writeMainState();
+  } catch (error) {
+    rollback();
+    _uiFlush();
+    return { saved: false, full: error.name === 'QuotaExceededError' };
+  }
+  store.set(() => {});
+  return { saved: true };
+}
+
+function syncPower(state) {
+  if (!state.strip.on) state.pc.power = 'OFF';
+  if (state.pc.power !== 'ON') state.pc.sleeping = false;
+}
 
 export const store = {
   get: () => _state,
@@ -452,23 +677,35 @@ export const store = {
     return _derivedCache;
   },
   set: fn => {
+    const stripWasOn = _state.strip.on, pcWasActive = _state.pc.power !== 'OFF', routerWasOn = _state.router.on;
     fn(_state);
+    syncPower(_state);
+    if (stripWasOn && !_state.strip.on && pcWasActive) {
+      _state.notifications.unshift({ icon: '⚡', title: 'Mất điện', body: 'PC bị ngắt nguồn đột ngột.', t: Date.now() });
+    }
+    if (routerWasOn !== _state.router.on) {
+      _state.notifications.unshift({ icon: '📶', title: 'Wi-Fi', t: Date.now(),
+        body: _state.router.on ? 'Đã kết nối StudyRoom-5G.' : 'Mất kết nối Wi-Fi.' });
+    }
+    if (_state.notifications.length > 6) _state.notifications.length = 6;
     _derivedCache = null;
     // Auto-persist trên mỗi mutation (debounce 400ms)
-    clearTimeout(_persistTimer);
-    _persistTimer = setTimeout(persistState, 400);
+    queuePersist();
     // Isolated subscriber notification — một subscriber lỗi không kéo sập cái khác
     for (const cb of [..._listeners]) {
       try { cb(_state); } catch (e) { console.error('[store] subscriber failed (isolated):', e); }
     }
+    if (stripWasOn && !_state.strip.on && pcWasActive) persistState();
   },
   subscribe: fn => {
     _listeners.add(fn);
     return () => _listeners.delete(fn);
   },
   reset: () => {
-    _state = initialState();
+    _state = { ...initialState(), fs: _state.fs };
     _derivedCache = null;
+    clearTimeout(_persistTimer);
+    persistState();
     _listeners.forEach(cb => cb(_state));
   },
 };
@@ -503,6 +740,9 @@ export function loadPersisted() {
         }
       }
       if (Array.isArray(saved.notifications)) fresh.notifications = saved.notifications;
+      if (fresh.pc.power === 'BOOTING') fresh.pc.power = 'ON';
+      if (fresh.pc.power === 'SHUTTING_DOWN') fresh.pc.power = 'OFF';
+      syncPower(fresh);
       _state = fresh;
       _derivedCache = null;
     }
@@ -515,6 +755,7 @@ export function loadPersisted() {
     if (uiRaw) {
       const uiSaved = JSON.parse(uiRaw);
       if (uiSaved && typeof uiSaved === 'object') {
+        draftStamp = Number.isFinite(uiSaved.draftStamp) ? uiSaved.draftStamp : 0;
         // Merge: dữ liệu đã ghi trước khi load (pending) thắng
         const pending = {};
         for (const k of _uiPreLoadWrites) pending[k] = _uiState[k];
@@ -524,20 +765,44 @@ export function loadPersisted() {
   } catch (e) {
     console.warn('[state] loadPersisted ui failed:', e);
   }
+  if (recoveredDrafts?.stamp > draftStamp && recoveredDrafts.editors) {
+    for (const key of DRAFT_KEYS) {
+      if (Object.hasOwn(recoveredDrafts.editors, key) && !_uiPreLoadWrites.has(key)) {
+        _uiState[key] = recoveredDrafts.editors[key];
+      }
+    }
+    draftStamp = recoveredDrafts.stamp;
+    recoveredDrafts = null;
+  }
   _uiPreLoadWrites.clear();
   _uiLoaded = true;
   if (_uiDirtyBeforeLoad) { _uiDirtyBeforeLoad = false; _uiFlush(); }
   _listeners.forEach(cb => { try { cb(_state); } catch (e) { console.error('[store] subscriber failed (isolated):', e); } });
 }
 
+function writeMainState() {
+  localStorage.setItem(SAVE_KEY, JSON.stringify(_state));
+}
+
 export function persistState() {
+  clearTimeout(_persistTimer);
+  _persistTimer = null;
   try {
     // Chỉ lưu những gì cần thiết (bỏ virtual fs)
-    const toSave = { ..._state };
-    localStorage.setItem(SAVE_KEY, JSON.stringify(toSave));
+    writeMainState();
   } catch (e) {
     console.warn('[state] persistState failed:', e);
   }
   // Persist UI state
   _uiFlush();
 }
+
+function checkpointPendingState() {
+  if (_persistTimer !== null) persistState();
+  else if (_uiSaveTimer !== null) _uiFlush();
+}
+
+globalThis.addEventListener?.('pagehide', checkpointPendingState);
+globalThis.document?.addEventListener('visibilitychange', () => {
+  if (document.hidden) checkpointPendingState();
+});

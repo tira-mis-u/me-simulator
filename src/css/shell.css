@@ -1,15 +1,17 @@
 /* ================= WINDOWS 11 SCREEN OVERLAY ================= */
 .overlay{position:fixed;inset:0;z-index:35;background:rgba(4,6,10,.66);
-  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px}
-body.in-windows #hints, body.in-windows #hud,
-body.in-windows #gearPanel, body.in-windows #tip{transition:opacity .12s ease !important}
-body.in-windows #hints, body.in-windows #hud,
-body.in-windows #gearPanel, body.in-windows #tip,
-body:has(#deskOverlay:not(.hidden)) #hints,
-body:has(#deskOverlay:not(.hidden)) #hud,
-body:has(#deskOverlay:not(.hidden)) #gearPanel,
-body:has(#deskOverlay:not(.hidden)) #tip{opacity:0 !important;pointer-events:none !important}
-#screenEl{width:min(99vw,174vh);aspect-ratio:16/9;max-height:96.5vh;background:#000;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:8px}
+body:has(.overlay:not(.hidden)) :is(#hints,#hud,#gearPanel,#tip,#touchMove,#btnStand){visibility:hidden}
+#deskOverlay{--screen-width:min(100%,calc((100dvh - 68px) * 16 / 9));
+  --app-fg:#202a36;--app-muted:#526173;--app-bg:#f7f9fb;--app-surface:#fff;
+  --app-subtle:#eef2f6;--app-hover:#e3ebf3;--app-selected:#d0e3f7;--app-line:#d1dae4;
+  --app-link:#005da8;--app-good:#137042;--app-bad:#b52621;--app-action:#075da8;--app-action-hover:#034f90}
+#deskOverlay:has(.th-app-dark),#deskOverlay .app-window.dark{
+  --app-fg:#edf2f8;--app-muted:#b4c1d1;--app-bg:#1b222c;--app-surface:#252f3c;
+  --app-subtle:#202a35;--app-hover:#303e4e;--app-selected:#3a526c;--app-line:#435267;
+  --app-link:#8bc8ff;--app-good:#80dda3;--app-bad:#ff9e95;--app-action:#075da8;--app-action-hover:#0e70c4}
+#deskClose{align-self:flex-end;margin-right:calc((100% - var(--screen-width)) / 2);min-height:44px;padding:8px 12px}
+#screenEl{width:var(--screen-width);aspect-ratio:16/9;background:#000;
   border:3px solid #101317;border-radius:6px;position:relative;overflow:hidden;
   box-shadow:0 18px 70px rgba(0,0,0,.75);font-size:13px}
 #wallpaper{position:absolute;inset:0 0 48px 0;background-size:cover;background-position:center;
@@ -63,14 +65,14 @@ body:has(#deskOverlay:not(.hidden)) #tip{opacity:0 !important;pointer-events:non
 #winArea>*{pointer-events:auto}
 
 /* taskbar — Win11 acrylic */
-#taskbar{position:absolute;left:0;right:0;bottom:0;height:48px;z-index:4;
+#taskbar{position:absolute;left:0;right:0;bottom:0;height:48px;z-index:4;display:grid;
+  grid-template-columns:minmax(188px,1fr) minmax(0,max-content) minmax(188px,1fr);
   background:rgba(32,36,42,.78);backdrop-filter:blur(30px) saturate(1.5);
   border-top:1px solid rgba(255,255,255,.07)}
 .tb-ico{transition:background .15s ease}
 .tb-ico:active{transform:scale(.9);transition:transform .06s ease}
-#tbCenter{position:absolute;left:50%;top:0;bottom:0;transform:translateX(-50%);
-  display:flex;align-items:center;gap:2px}
-.tb-ico{width:40px;height:40px;border:0;background:transparent;border-radius:6px;display:flex;align-items:center;
+#tbCenter{grid-column:2;display:flex;align-items:center;gap:2px;min-width:0;overflow-x:auto;scrollbar-width:thin}
+.tb-ico{width:40px;height:40px;border:0;background:transparent;border-radius:6px;display:flex;align-items:center;flex:none;
   justify-content:center;font-size:19px;cursor:pointer;position:relative;color:#e8edf4}
 .tb-ico:hover{background:rgba(255,255,255,.09)}
 .tb-ico svg,.tb-ico .fic{transition:transform .16s cubic-bezier(.2,.9,.3,1.4)}
@@ -94,22 +96,29 @@ body:has(#deskOverlay:not(.hidden)) #tip{opacity:0 !important;pointer-events:non
 .tb-preview.multi .tbp-item{display:flex;flex-direction:column}
 .term-glyph{width:22px;height:20px;background:#1d1f24;border:1px solid #4a4f58;border-radius:4px;
   color:#e6e9ee;font:bold 10px/18px Consolas,monospace;text-align:center}
-#tbTray{position:absolute;right:6px;top:0;bottom:0;display:flex;align-items:center;gap:1px;color:#fff}
-.tray-block{display:flex;align-items:center;gap:7px;padding:5px 9px;border-radius:6px;font-size:12.5px;cursor:default}
+#tbTray{justify-self:end;display:flex;align-items:center;gap:1px;padding:0 6px;color:#fff}
+.tray-block,#trayClock{background:transparent;border:0;color:inherit;min-height:40px;cursor:pointer}
+.tray-block{display:flex;align-items:center;gap:7px;padding:5px 9px;border-radius:6px;font-size:12.5px}
 .tray-block:hover{background:rgba(255,255,255,.08)}
-#trayClock{text-align:right;font-size:11.5px;line-height:1.35;padding:4px 10px;border-radius:6px;cursor:default}
+#trayClock{text-align:right;font-size:11.5px;line-height:1.35;padding:4px 10px;border-radius:6px}
 #trayClock:hover{background:rgba(255,255,255,.08)}
 .net-bad{color:#ffb3ab}
 
 /* start menu */
 #startMenu{position:absolute;left:50%;bottom:54px;transform:translateX(-50%);width:560px;max-width:94%;
   background:#242830;border:1px solid rgba(255,255,255,.09);border-radius:12px;
-  padding:22px 28px 16px;z-index:6;color:#f0f3f7;
+  padding:22px 28px 16px;z-index:6;color:#f0f3f7;max-height:calc(100% - 62px);overflow:auto;
   box-shadow:0 16px 60px rgba(0,0,0,.6)}
 #smSearch{width:100%;background:#1e2126;border:1px solid #3a3f47;border-radius:18px;
   padding:8px 16px;color:#dfe7f1;font-size:12.5px;outline:none}
+.sm-search-field{display:flex;gap:8px;align-items:center;background:#1e2126;border:1px solid #3a3f47;
+  border-radius:18px;padding:8px 16px}
+.sm-search-field input{flex:1;min-width:0;background:transparent;border:0;outline:none;color:inherit;font-size:13px}
+#startMenu :is(#smSearch:focus-visible,.sm-search-field:focus-within){outline:2px solid #4cc2ff;outline-offset:1px}
+#startMenu input::placeholder,.sm-empty{color:#a8b3c3}
+.sm-empty{font-size:12px;padding:8px}
 .sm-label{font-size:12.5px;font-weight:600;margin:18px 2px 8px}
-.sm-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:4px}
+.sm-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px}
 .sm-app{display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 4px;
   border-radius:6px;cursor:pointer;font-size:11px;text-align:center;border:0;background:transparent;color:#f0f3f7}
 .sm-app:hover{background:rgba(255,255,255,.07)}
@@ -152,12 +161,13 @@ body:has(#deskOverlay:not(.hidden)) #tip{opacity:0 !important;pointer-events:non
 #powerFlyout button:hover{background:rgba(255,255,255,.09)}
 
 /* app window chrome (Win11) */
-.app-window{position:absolute;left:9%;top:5%;right:9%;bottom:7%;background:#f7f9fb;
-  border-radius:8px;overflow:hidden;display:flex;flex-direction:column;color:#1a1f26;
-  box-shadow:0 14px 50px rgba(0,0,0,.5);border:1px solid rgba(0,0,0,.3);min-width:280px;min-height:200px}
+.app-window{position:absolute;left:9%;top:5%;right:9%;bottom:7%;background:var(--app-bg);container-type:inline-size;
+  border-radius:8px;overflow:hidden;display:flex;flex-direction:column;color:var(--app-fg);
+  box-shadow:0 14px 50px rgba(0,0,0,.5);border:1px solid rgba(0,0,0,.3);max-width:100%;max-height:100%}
 .app-window.max{left:0 !important;top:0 !important;right:0 !important;bottom:0 !important;
   width:auto !important;height:auto !important;border-radius:0}
-.win-rs{position:absolute;z-index:5}
+.app-window.window-preview{max-width:none;max-height:none;pointer-events:none;box-shadow:none}
+.win-rs{position:absolute;z-index:5;touch-action:none}
 .win-rs-n{top:-3px;left:8px;right:8px;height:6px;cursor:ns-resize}
 .win-rs-s{bottom:-3px;left:8px;right:8px;height:6px;cursor:ns-resize}
 .win-rs-e{right:-3px;top:8px;bottom:8px;width:6px;cursor:ew-resize}
@@ -167,8 +177,11 @@ body:has(#deskOverlay:not(.hidden)) #tip{opacity:0 !important;pointer-events:non
 .win-rs-se{bottom:-3px;right:-3px;width:12px;height:12px;cursor:nwse-resize}
 .win-rs-sw{bottom:-3px;left:-3px;width:12px;height:12px;cursor:nesw-resize}
 .app-window.max .win-rs{display:none}
-.app-title{cursor:default}
-.app-window.dark{background:#0c0c0c;color:#cccccc}
+.app-title{cursor:default;touch-action:none}
+.app-window.dark{background:#0c0c0c;color:#ddd}
+#screenEl.th-app-dark .app-window,.app-window.dark{color-scheme:dark}
+#screenEl.th-app-dark :is(.w11dlg,.props-dlg){color-scheme:dark}
+:is(.app-body,.w11dlg,.props-dlg) :is(input,textarea)::placeholder{color:var(--app-muted);opacity:1}
 .app-title{height:36px;display:flex;align-items:center;gap:9px;padding-left:13px;
   font-size:12.5px;flex:0 0 auto;user-select:none}
 .cap-btns{margin-left:auto;display:flex;height:100%}
@@ -178,4 +191,19 @@ body:has(#deskOverlay:not(.hidden)) #tip{opacity:0 !important;pointer-events:non
 .dark .cap:hover{background:rgba(255,255,255,.1)}
 .cap.close:hover{background:#c42b1c;color:#fff}
 .app-body{flex:1;overflow:hidden;position:relative;display:flex;flex-direction:column;min-height:0}
+
+@media (max-width:900px),(max-height:520px),(max-aspect-ratio:4/3){
+  #deskOverlay{--screen-width:100%;align-items:stretch}
+  #screenEl{height:calc(100dvh - 68px);aspect-ratio:auto}
+  #taskbar{grid-template-columns:minmax(0,1fr) auto}
+  #tbCenter{grid-column:1}
+}
+@media (max-width:540px){
+  #startMenu{padding:14px}
+  .sm-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .sm-recitem{width:100%}
+  #tbTray{padding:0 3px}
+  .tray-block{padding:0 7px}
+  .tray-battery,.tray-date{display:none}
+}
 

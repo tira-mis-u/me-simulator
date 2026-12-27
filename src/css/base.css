@@ -1,35 +1,62 @@
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{width:100%;height:100%;overflow:hidden;background:#0b0e14;
   font-family:"Segoe UI Variable","Segoe UI",system-ui,-apple-system,sans-serif;color:#e8edf4}
-#c{position:fixed;inset:0}
-#loadmsg{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
-  text-align:center;font-size:15px;color:#9fb2c8;z-index:50;line-height:1.7}
+#c{position:fixed;inset:0;touch-action:none}
+#loadmsg{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;
+  background:#0b0e14;padding:24px;text-align:center;font-size:15px;color:#c8d5e5;z-index:50;line-height:1.7}
 .hidden{display:none !important}
 
 /* tooltip */
 #tip{position:fixed;pointer-events:none;z-index:30;background:rgba(14,18,26,.92);
   border:1px solid rgba(255,255,255,.12);border-radius:7px;padding:6px 10px;
-  font-size:12.5px;max-width:240px;line-height:1.45;transform:translate(14px,14px)}
+  font-size:12.5px;max-width:min(240px,calc(100vw - 24px));line-height:1.45}
 #tip b{color:#ffd98a;font-weight:600}
 #tip small{color:#9fb2c8}
 
 /* toast */
-#toast{position:fixed;left:50%;bottom:64px;transform:translateX(-50%);z-index:40;
+#toast{position:fixed;left:50%;bottom:64px;transform:translateX(-50%);z-index:32;width:max-content;max-width:calc(100% - 24px);
   background:rgba(20,26,36,.94);border:1px solid rgba(255,255,255,.14);border-radius:8px;
   padding:8px 16px;font-size:13px;transition:opacity .3s;opacity:0;pointer-events:none}
 #toast.show{opacity:1}
 
 /* hint bar */
-#hints{position:fixed;left:14px;bottom:12px;z-index:25;font-size:12px;color:#b9c6d6;
-  background:rgba(12,16,24,.6);padding:6px 12px;border-radius:8px;transition:opacity 1.2s}
-#hints.faded{opacity:0;pointer-events:none}
+#hints{position:fixed;left:12px;top:12px;z-index:25;max-width:calc(100% - 248px);font-size:13px;line-height:1.45;
+  color:#e8edf4;background:rgba(12,16,24,.9);padding:9px 12px;border-radius:8px;pointer-events:none}
+#hints p+p{margin-top:3px;color:#b9c6d6}
 
 /* HUD */
 #hud{position:fixed;top:12px;right:12px;z-index:26;display:flex;gap:8px;align-items:flex-start}
-#hud button{width:36px;height:36px;border-radius:10px;border:1px solid rgba(255,255,255,.15);
+#hud button,#touchMove button{width:44px;height:44px;border-radius:10px;border:1px solid rgba(255,255,255,.15);
   background:rgba(16,21,30,.72);color:#dfe7f1;font-size:16px;cursor:pointer}
-#hud button:hover{background:rgba(40,50,68,.85)}
-#gearPanel{position:fixed;top:56px;right:12px;z-index:26;background:rgba(14,19,28,.94);
+#hud button:hover,#touchMove button:active,#hud button[aria-expanded=true]{background:rgba(40,50,68,.95)}
+#gearPanel{position:fixed;top:64px;right:12px;z-index:26;background:rgba(14,19,28,.94);
   border:1px solid rgba(255,255,255,.14);border-radius:10px;padding:12px 14px;width:210px;font-size:12.5px}
 #gearPanel label{display:block;margin:8px 0 3px;color:#9fb2c8}
 #gearPanel input[type=range]{width:100%}
+#btnReset{margin-top:12px;width:100%}
+#btnStand{position:fixed;right:12px;bottom:12px;z-index:29}
+#touchMove,.touch-hints{display:none}
+#resetRoom{margin:auto;width:min(380px,calc(100% - 24px));padding:20px;border-radius:12px;
+  background:#141c28;color:#e8edf4;border:1px solid #42505f;font-size:14px;line-height:1.5}
+#resetRoom::backdrop{background:rgba(4,6,10,.72)}
+#resetRoom h2{font-size:18px;margin-bottom:8px}
+.reset-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:18px}
+.reset-actions button[value=reset]{background:#a53632;color:#fff}
+:where(button,input,select,textarea,[tabindex]):focus-visible{outline:2px solid #4cc2ff;outline-offset:2px}
+
+@media (pointer:coarse){
+  #btnLook,.mouse-hints{display:none}
+  .touch-hints{display:block}
+  #toast{bottom:196px}
+  #touchMove{position:fixed;bottom:12px;left:12px;z-index:26;display:grid;grid-template-columns:repeat(3,44px);
+    gap:4px;touch-action:none;user-select:none}
+  #touchMove button:first-child{grid-column:2}
+  #touchMove button:nth-child(2){grid-column:1}
+}
+@media (max-width:720px){
+  #hints{top:64px;max-width:calc(100% - 24px)}
+}
+
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms !important;transition-duration:.01ms !important}
+}

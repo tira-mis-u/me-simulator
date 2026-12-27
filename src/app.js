@@ -6,7 +6,7 @@
 // All visuals are driven by store state (syncVisuals).
 // ============================================================
 import * as THREE from 'three';
-import { store, loadPersisted } from './core/state.js';
+import { store, loadPersisted, restoreDraftBackup } from './core/state.js';
 import * as audio from './engine/audio.js';
 import * as desktop from './ui/desktop.js';
 import * as phoneUI from './ui/phone.js';
@@ -28,8 +28,6 @@ import {
   createRouter, router, routerLEDpwr, routerLEDnet, ethGroup, ethPlug, rebuildEthernet,
   createPhone, phone, phoneScreenMesh
 } from './objects/index.js';
-
-document.getElementById('loadmsg').classList.add('hidden');
 
 // ---------------- renderer / scene / camera ----------------
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -58,12 +56,19 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.08;
 document.getElementById('c').appendChild(renderer.domElement);
+renderer.domElement.tabIndex = -1;
+renderer.domElement.setAttribute('aria-label', 'Căn phòng 3D');
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.05, 30);
+function viewFov(base) {
+  const scale = Math.max(1, 1.09 / camera.aspect);
+  return THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(base / 2)) * scale));
+}
 
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
+  camera.fov = viewFov(fovTarget);
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
 });
@@ -79,39 +84,55 @@ createBoxesAndDecorations(scene, ROOM, DESK);
 createPowerStrip(scene, DESK, ROOM, pc);
 createRouter(scene, DESK, pc);
 createPhone(scene, DESK);
+const plantStart = plant.position.clone();
 
 // ---------------- PLAYER & CAMERA CONTROLLER ----------------
 const player = {
-  pos: new THREE.Vector3(0.8, 0, 0.4),
+  pos: new THREE.Vector3(0.8, 0, 0.7),
   vy: 0,
   grounded: true,
 };
-const cam = {
-  yaw: Math.PI * 0.9,
-  pitch: 0.06,
-  sens: 1,
-};
+const spawn = player.pos.clone();
+const spawnYaw = Math.PI * 1.052, spawnPitch = 0.25;
+const cam = { yaw: spawnYaw, pitch: spawnPitch, sens: 1 };
 const EYE = 1.45;
 let pose = 'free';
 let poseAnim = null;
 const sleepFade = document.createElement('div');
 sleepFade.style.cssText = 'position:fixed;inset:0;background:#000;opacity:0;pointer-events:none;transition:opacity 1.1s;z-index:28';
 document.body.appendChild(sleepFade);
+const resetRoom = document.getElementById('resetRoom');
+const gearPanel = document.getElementById('gearPanel');
+const btnStand = document.getElementById('btnStand');
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const isDeviceOpen = () => desktop.isOpen() || phoneUI.isOpen();
 
 const ctrl = createFPSController({
   camera, cam, player, collide, EYE,
-  isUIOpen: () => desktop.isOpen() || phoneUI.isOpen() || paintOpenFlag,
+  isUIOpen: () => isDeviceOpen() || resetRoom.open || gearPanel.contains(document.activeElement),
   getPose: () => pose,
   hasPoseAnim: () => !!poseAnim,
 });
 const keys = ctrl.keys;
 ctrl.syncFromCam();
+document.querySelectorAll('#touchMove [data-move]').forEach(button => {
+  button.onpointerdown = e => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    renderer.domElement.focus({ preventScroll: true });
+    button.setPointerCapture(e.pointerId);
+    ctrl.setKey(button.dataset.move, true);
+  };
+  button.onlostpointercapture = () => ctrl.setKey(button.dataset.move, false);
+});
 
 // ---------------- MOUSE LOOK ----------------
 const MOVABLE = { chair: true, toybox: true, plant: true };
 let dragging = false, downPos = null;
+let activePointer = null, lookMoved = false;
 let locked = false;
 let cursorX = 0, cursorY = 0, cursorDirty = false;
+const btnLook = document.getElementById('btnLook');
 
 const crosshair = document.createElement('div');
 crosshair.style.cssText = 'position:fixed;left:50%;top:50%;width:6px;height:6px;margin:-3px 0 0 -3px;' +
@@ -120,12 +141,23 @@ document.body.appendChild(crosshair);
 
 document.addEventListener('pointerlockchange', () => {
   locked = document.pointerLockElement === renderer.domElement;
+  btnLook.setAttribute('aria-pressed', String(locked));
   crosshair.style.display = locked ? 'block' : 'none';
-  renderer.domElement.style.cursor = locked ? 'none' : 'default';
-  if (locked) { dragging = false; downPos = null; toast('🎯 Chế độ FPS — Esc để thả chuột'); }
+  lastCursor = renderer.domElement.style.cursor = locked ? 'none' : 'default';
+  cursorDirty = true;
+  if (locked) toast('Chuột đã khóa. Nhấn Esc để thả chuột.');
 });
+btnLook.hidden = !renderer.domElement.requestPointerLock;
+btnLook.onclick = () => {
+  if (locked) { exitLock(); return; }
+  if (pose !== 'free') return;
+  closeGear();
+  renderer.domElement.focus({ preventScroll: true });
+  renderer.domElement.requestPointerLock()?.catch(() => {});
+};
+document.addEventListener('pointerlockerror', () => toast('Không khóa được chuột. Kéo để nhìn quanh.'));
 document.addEventListener('mousemove', e => {
-  if (!locked) return;
+  if (!locked || isDeviceOpen()) return;
   ctrl.addLook(e.movementX || 0, e.movementY || 0);
 });
 function exitLock() { if (locked) document.exitPointerLock(); }
@@ -134,13 +166,20 @@ const floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 const planeHit = new THREE.Vector3();
 
 renderer.domElement.addEventListener('pointerdown', e => {
+  if ((e.button !== 0 && e.button !== 2) || activePointer !== null) return;
+  renderer.domElement.focus({ preventScroll: true });
+  closeGear();
   if (locked) {
+    if (e.button !== 0) return;
     audio.unlock();
     const res = pick({ clientX: innerWidth / 2, clientY: innerHeight / 2 });
     if (res) handleClick(res.group.userData.id, res);
     return;
   }
+  activePointer = e.pointerId;
+  lookMoved = false;
   downPos = [e.clientX, e.clientY];
+  cursorX = e.clientX; cursorY = e.clientY;
   try { renderer.domElement.setPointerCapture(e.pointerId); } catch (_) {}
   const res = pick(e);
   if (res && MOVABLE[res.group.userData.id] && pose === 'free' && e.button === 0) {
@@ -165,6 +204,7 @@ function rayToFloor(e) {
 }
 
 renderer.domElement.addEventListener('pointermove', e => {
+  if (activePointer !== null && activePointer !== e.pointerId) return;
   if (grabbing) {
     if (!(e.buttons & 1)) { grabbing = null; renderer.domElement.style.cursor = 'default'; return; }
     const p = rayToFloor(e);
@@ -181,17 +221,30 @@ renderer.domElement.addEventListener('pointermove', e => {
   }
   if (dragging && !(e.buttons & 3)) { dragging = false; downPos = null; }
   if (dragging && downPos) {
-    ctrl.addLook(-(e.movementX ?? 0), -(e.movementY ?? 0));
+    lookMoved ||= Math.hypot(e.clientX - downPos[0], e.clientY - downPos[1]) > 6;
+    if (lookMoved) ctrl.addLook(cursorX - e.clientX, cursorY - e.clientY);
+    cursorX = e.clientX; cursorY = e.clientY;
     if (hovered) { setEmissive(hovered, false); hovered = null; tip.classList.add('hidden'); }
     if (lastCursor !== 'grabbing') { renderer.domElement.style.cursor = 'grabbing'; lastCursor = 'grabbing'; }
     return;
   }
-  cursorX = e.clientX; cursorY = e.clientY; cursorDirty = true;
+  if (e.pointerType !== 'touch') {
+    cursorX = e.clientX; cursorY = e.clientY; cursorDirty = true;
+  }
 });
-renderer.domElement.addEventListener('pointercancel', () => {
-  dragging = false; downPos = null; grabbing = null;
+renderer.domElement.addEventListener('pointerleave', clearHover);
+renderer.domElement.addEventListener('lostpointercapture', e => {
+  if (activePointer !== e.pointerId) return;
+  activePointer = null; dragging = false; downPos = null; grabbing = null;
+  lastCursor = renderer.domElement.style.cursor = 'default';
 });
 renderer.domElement.addEventListener('pointerup', e => {
+  if (activePointer !== e.pointerId) return;
+  activePointer = null;
+  lastCursor = renderer.domElement.style.cursor = 'default';
+  if (e.pointerType !== 'touch') {
+    cursorX = e.clientX; cursorY = e.clientY; cursorDirty = true;
+  }
   if (grabbing) {
     const wasMoved = grabbing.moved;
     const id = grabbing.id;
@@ -212,20 +265,16 @@ renderer.domElement.addEventListener('pointerup', e => {
   if (!downPos) return;
   const moved = Math.hypot(e.clientX - downPos[0], e.clientY - downPos[1]);
   downPos = null;
-  if (moved > 6 || e.button === 2) return;
+  if (lookMoved || moved > 6 || e.button !== 0) return;
   audio.unlock();
   const res = pick(e);
-  if (res) {
-    document.getElementById('hints').classList.add('faded');
-    handleClick(res.group.userData.id, res);
-    return;
-  }
-  if (pose === 'free' && !desktop.isOpen() && !phoneUI.isOpen() && !paintOpenFlag)
-    renderer.domElement.requestPointerLock();
+  if (res) handleClick(res.group.userData.id, res);
 });
 renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
 
 let fovTarget = 50;
+camera.fov = viewFov(fovTarget);
+camera.updateProjectionMatrix();
 renderer.domElement.addEventListener('wheel', e => {
   e.preventDefault();
   const step = e.deltaMode === 1 ? e.deltaY / 3
@@ -294,12 +343,16 @@ function animatePoseCam(toPos, lookAt, dur, onDone) {
   const qFrom = camera.quaternion.clone();
   const m = new THREE.Matrix4().lookAt(toPos, lookAt, new THREE.Vector3(0, 1, 0));
   const qTo = new THREE.Quaternion().setFromRotationMatrix(m);
-  poseAnim = { camFrom: camera.position.clone(), camTo: toPos.clone(), qFrom, qTo, t: 0, dur, onDone };
+  poseAnim = { camFrom: camera.position.clone(), camTo: toPos.clone(), qFrom, qTo, t: 0,
+    dur: reducedMotion.matches ? 0 : dur, onDone };
 }
 
 function sitDown() {
   if (pose !== 'free') return;
   pose = 'sitting';
+  exitLock();
+  btnStand.textContent = 'Đứng dậy';
+  btnStand.classList.remove('hidden');
   cam.yaw = Math.PI;
   cam.pitch = 0.12;
   const eye = new THREE.Vector3(CHAIR_POS.x, 1.15, CHAIR_POS.z - 0.05);
@@ -318,9 +371,13 @@ function runPoseSeq(steps, onDone) {
   next();
 }
 
+let sleepTimer;
 function goToSleep() {
   if (pose !== 'free') return;
   pose = 'sleeping';
+  exitLock();
+  btnStand.textContent = 'Thức dậy';
+  btnStand.classList.remove('hidden');
   const bedsideX = BED_POS.x - 1.05;
   const sitZ = BED_POS.z + 0.35;
   const stand  = { pos: new THREE.Vector3(bedsideX, player.pos.y + EYE, sitZ),
@@ -337,11 +394,11 @@ function goToSleep() {
     sit, recline, onPillow,
   ], () => {
     sleepFade.style.opacity = '1';
-    setTimeout(() => {
+    sleepTimer = setTimeout(() => {
       if (pose !== 'sleeping') return;
       store.set(s => { s.time = s.time === 'day' ? 'night' : 'day'; });
       const t = store.get().time;
-      setTimeout(() => {
+      sleepTimer = setTimeout(() => {
         if (pose !== 'sleeping') return;
         sleepFade.style.opacity = '0';
         toast(t === 'night'
@@ -355,6 +412,7 @@ function goToSleep() {
 let waking = false;
 function wakeUp() {
   if (pose !== 'sleeping' || waking) return;
+  clearTimeout(sleepTimer);
   waking = true;
   sleepFade.style.opacity = '0';
   const bedsideX = BED_POS.x - 1.05;
@@ -366,6 +424,7 @@ function wakeUp() {
                    look: new THREE.Vector3(bedsideX - 1.5, EYE - 0.1, BED_POS.z), dur: 0.6 };
   runPoseSeq([sitUp, swing, stand], () => {
     pose = 'free';
+    btnStand.classList.add('hidden');
     waking = false;
     player.pos.set(bedsideX, 0, BED_POS.z + 0.3);
     handoffCameraToController();
@@ -387,6 +446,7 @@ function standUp() {
     const look  = new THREE.Vector3(DESK.x, DESK.y + 0.5, DESK.z - 0.18);
     animatePoseCam(upPos, look, 0.7, () => {
       pose = 'free';
+      btnStand.classList.add('hidden');
       player.pos.set(CHAIR_POS.x, 0, CHAIR_POS.z + 0.75);
       handoffCameraToController();
     });
@@ -402,7 +462,7 @@ function standUp() {
 const META = {
   lamp:    { name: 'Đèn bàn',    hint: (s, d) => !d.powered.lamp ? 'không có điện — bật ổ cắm trước' : (s.lamp.on ? 'click để tắt' : 'click để bật') },
   pc:      { name: 'PC — RTX 5070 Ti', hint: (s, d) => !d.powered.pc ? 'không có điện — bật ổ cắm trước' : ({ OFF: 'click nút nguồn để bật', BOOTING: 'đang khởi động…', ON: 'click để tắt máy', SHUTTING_DOWN: 'đang tắt…' }[s.pc.power]) },
-  monitor: { name: 'Màn hình',   hint: (s, d) => d.screen === 'DESKTOP' ? 'click để sử dụng Windows 11' : d.screen === 'NOSIGNAL' ? 'không có tín hiệu — PC đang tắt' : d.screen === 'DARK' ? 'màn hình không có điện' : 'đang xử lý…' },
+  monitor: { name: 'Màn hình',   hint: (s, d) => d.screen === 'DESKTOP' ? 'bấm để dùng máy tính' : d.powered.monitor && s.pc.sleeping ? 'bấm để đánh thức PC' : d.screen === 'NOSIGNAL' ? 'hãy bật thùng PC' : d.screen === 'DARK' ? 'hãy bật ổ điện dưới bàn' : 'đang xử lý…' },
   keyboard:{ name: 'Bàn phím',   hint: (s, d) => d.pcOn ? 'click để dùng máy tính' : 'PC đang tắt' },
   mouse:   { name: 'Chuột',      hint: (s, d) => d.pcOn ? 'click để dùng máy tính' : 'PC đang tắt' },
   router:  { name: 'Router',     hint: s => s.router.on ? 'click để tắt (cả phòng mất mạng)' : 'click để bật Wi-Fi & mạng dây' },
@@ -466,8 +526,13 @@ function pick(e) {
 let hoverTimer = 0;
 let lastTipHTML = '', lastCursor = '';
 const movementKeyHeld = () => ctrl.movementKeyHeld();
+function clearHover() {
+  cursorDirty = false;
+  if (hovered) { setEmissive(hovered, false); hovered = null; }
+  tip.classList.add('hidden');
+}
 function updateHover(t) {
-  if (!FLAGS.hover) { tip.classList.add('hidden'); return; }
+  if (!FLAGS.hover || isDeviceOpen() || resetRoom.open) { clearHover(); return; }
   if (dragging || grabbing) return;
   if (movementKeyHeld()) { if (!tip.classList.contains('hidden')) tip.classList.add('hidden'); return; }
   if (!locked && !cursorDirty) return;
@@ -489,9 +554,11 @@ function updateHover(t) {
     const s = store.get(), d = store.derived();
     const html = `<b>${m.name}</b><br><small>${m.hint(s, d)}</small>`;
     if (html !== lastTipHTML) { tip.innerHTML = html; lastTipHTML = html; }
-    tip.style.left = px + 'px';
-    tip.style.top = py + 'px';
     tip.classList.remove('hidden');
+    const left = px + 14 + tip.offsetWidth > innerWidth ? px - 14 - tip.offsetWidth : px + 14;
+    const top = py + 14 + tip.offsetHeight > innerHeight ? py - 14 - tip.offsetHeight : py + 14;
+    tip.style.left = Math.max(8, left) + 'px';
+    tip.style.top = Math.max(8, top) + 'px';
   } else { tip.classList.add('hidden'); lastTipHTML = ''; }
 }
 
@@ -516,11 +583,13 @@ function handleClick(id, res) {
       if (pw === 'OFF') {
         audio.switchClick();
         store.set(st => { st.pc.power = 'BOOTING'; });
+        toast('Đang khởi động PC…');
         clearTimeout(bootTimer);
         bootTimer = setTimeout(() => {
           if (store.get().pc.power === 'BOOTING') {
             store.set(st => { st.pc.power = 'ON'; });
             audio.bootBeep();
+            toast('PC đã sẵn sàng. Chọn màn hình để sử dụng.');
           }
         }, 2300);
       } else if (pw === 'ON') {
@@ -534,8 +603,12 @@ function handleClick(id, res) {
       break;
     }
     case 'monitor': case 'keyboard': case 'mouse':
-      if (d.screen === 'DESKTOP') { if (id === 'keyboard') audio.keyTap(); desktop.open(); }
-      else if (d.screen === 'DARK') toast('Màn hình không có điện.');
+      if (d.screen === 'DESKTOP' || (d.powered.monitor && s.pc.sleeping)) {
+        exitLock();
+        if (id === 'keyboard') audio.keyTap();
+        desktop.open();
+      }
+      else if (d.screen === 'DARK') toast('Màn hình không có điện. Hãy bật ổ điện dưới bàn.');
       else if (d.screen === 'NOSIGNAL') toast('Không có tín hiệu — hãy bật PC (thùng máy bên phải).');
       else toast('Máy đang xử lý, chờ chút…');
       break;
@@ -552,6 +625,8 @@ function handleClick(id, res) {
         : '🔌 Đã rút Ethernet — PC mất mạng dây (điện thoại vẫn có Wi-Fi)');
       break;
     case 'phone':
+      exitLock();
+      ctrl.clearKeys();
       audio.click();
       phoneUI.open();
       break;
@@ -623,15 +698,13 @@ function handleClick(id, res) {
   }
 }
 
-let paintOpenFlag = false;
-function closePaint() {}
-
 addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
   if (e.defaultPrevented) return;
+  if (resetRoom.open || locked) return;
   if (desktop.isOpen()) { if (desktop.escapeOwned()) return; desktop.close(); }
   else if (phoneUI.isOpen()) phoneUI.close();
-  else if (paintOpenFlag) closePaint();
+  else if (!gearPanel.classList.contains('hidden')) { closeGear(); btnGear.focus(); }
   else if (bookOpen) { updateBookVisual(false, 0); audio.pageFlip(); }
   else if (pose !== 'free') standUp();
 });
@@ -716,7 +789,7 @@ function syncVisuals() {
   pcLED.material.color.setHex(
     s.pc.power === 'ON' ? 0x39d353 :
     s.pc.power === 'BOOTING' || s.pc.power === 'SHUTTING_DOWN' ? 0xe8b93a : 0x222222);
-  if (d.screen !== lastScreenMode) { drawScreen(d.screen, 0); lastScreenMode = d.screen; }
+  if (d.screen !== lastScreenMode || d.screen === 'DESKTOP') { drawScreen(d.screen, 0); lastScreenMode = d.screen; }
   screenLight.intensity = (d.screen === 'DESKTOP' || d.screen === 'BOOTING') ? (s.time === 'night' ? 0.9 : 0.35) : 0;
   screenLight.visible = screenLight.intensity > 0;
   monLED.material.color.setHex(d.monitorLive ? (d.screen === 'DESKTOP' ? 0x39d353 : 0xe8b93a) : 0x222222);
@@ -731,7 +804,10 @@ function syncVisuals() {
   ambient.intensity = night ? 0.14 : 0.55;
   hemi.intensity = night ? 0.22 : 0.42;   // fill thay ceilLight ma
   scene.background = new THREE.Color(night ? 0x05070d : 0x18202b);
-  document.getElementById('btnTime').textContent = night ? '☀️' : '🌙';
+  const timeButton = document.getElementById('btnTime');
+  timeButton.textContent = night ? '☀️' : '🌙';
+  timeButton.title = night ? 'Chuyển sang ban ngày' : 'Chuyển sang ban đêm';
+  timeButton.setAttribute('aria-label', timeButton.title);
   phoneScreenMesh.material.color.setHex(s.phone.screenOn ? (d.phoneOnline ? 0x1c3550 : 0x33202a) : 0x05070c);
   acLED.material.color.setHex(s.ac.on ? 0x39d353 : 0x222222);
   acFlapTarget = s.ac.on ? -0.85 : 0;
@@ -758,7 +834,9 @@ function syncVisuals() {
 }
 store.subscribe(syncVisuals);
 store.subscribe(() => dirtyShadows(3));   // any state change → refresh shadows
-syncVisuals();
+await restoreDraftBackup();
+loadPersisted();
+audio.audioRehydrate();
 dirtyShadows(4);
 
 // ---- freeze matrices of purely static objects (walls, floor, furniture
@@ -782,11 +860,11 @@ dirtyShadows(4);
 }
 // grabbing an object moves it — its matrix flag is already dynamic (chair/toybox)
 
-let lastNotifCount = 0;
+let lastNotification = store.get().notifications[0];
 store.subscribe(() => {
-  const n = store.get().notifications.length;
-  if (n > lastNotifCount) audio.notifPing();
-  lastNotifCount = n;
+  const latest = store.get().notifications[0];
+  if (latest && latest !== lastNotification) audio.notifPing();
+  lastNotification = latest;
 });
 
 // ============================================================
@@ -796,27 +874,53 @@ document.getElementById('btnTime').onclick = () => {
   audio.click();
   store.set(s => { s.time = s.time === 'day' ? 'night' : 'day'; });
 };
+const btnGear = document.getElementById('btnGear');
+const hints = document.getElementById('hints');
+const btnHelp = document.getElementById('btnHelp');
+btnHelp.onclick = () => {
+  const closed = hints.classList.toggle('hidden');
+  btnHelp.setAttribute('aria-expanded', String(!closed));
+};
+function closeGear() {
+  gearPanel.classList.add('hidden');
+  btnGear.setAttribute('aria-expanded', 'false');
+}
+const volume = document.getElementById('rngVol');
+btnGear.onclick = () => {
+  if (!gearPanel.classList.contains('hidden')) { closeGear(); return; }
+  ctrl.clearKeys();
+  exitLock();
+  volume.value = audio.audioGet().effective;
+  gearPanel.classList.remove('hidden');
+  btnGear.setAttribute('aria-expanded', 'true');
+};
 document.getElementById('btnReset').onclick = () => {
+  ctrl.clearKeys();
+  resetRoom.returnValue = '';
+  resetRoom.showModal();
+};
+resetRoom.addEventListener('close', () => {
+  if (resetRoom.returnValue !== 'reset') return;
   audio.click();
   clearTimeout(bootTimer); clearTimeout(shutTimer);
-  bookOpen = false; bookPage = 0; updateBookVisual();
+  clearTimeout(sleepTimer);
+  updateBookVisual(false, 0);
   desktop.close(); phoneUI.close();
-  pose = 'free'; poseAnim = null; sleepFade.style.opacity = '0';
-  player.pos.set(0.8, 0, 0.4); player.vy = 0; player.grounded = true;
-  cam.yaw = Math.PI * 0.9; cam.pitch = 0.06;
+  pose = 'free'; poseAnim = null; waking = false; sleepFade.style.opacity = '0';
+  btnStand.classList.add('hidden');
+  player.pos.copy(spawn); player.vy = 0; player.grounded = true;
+  cam.yaw = spawnYaw; cam.pitch = spawnPitch;
   ctrl.syncFromCam();
-  camera.fov = 50; fovTarget = 50; camera.updateProjectionMatrix();
+  fovTarget = 50; camera.fov = viewFov(fovTarget); camera.updateProjectionMatrix();
   chair.position.set(0, 0, -1.45); CHAIR_POS.copy(chair.position);
   toybox.position.set(-0.95, 0, 2.5); refreshToyboxCol();
-  closePaint();
+  plant.position.copy(plantStart);
   store.reset();
   toast('↺ Căn phòng đã được đặt lại.');
-};
-const gearPanel = document.getElementById('gearPanel');
-document.getElementById('btnGear').onclick = () => gearPanel.classList.toggle('hidden');
-document.getElementById('rngVol').oninput = e => audio.setVolume(parseFloat(e.target.value));
+});
+btnStand.onclick = standUp;
+volume.oninput = () => audio.setVolume(volume.valueAsNumber);
 document.getElementById('rngSens').oninput = e => { cam.sens = parseFloat(e.target.value); };
-setTimeout(() => document.getElementById('hints').classList.add('faded'), 16000);
 
 // ============================================================
 // TICK
@@ -865,8 +969,9 @@ function tick(rafT) {
   ph.hover = performance.now() - m0; m0 = performance.now();
 
   // smooth FOV zoom toward wheel target
-  if (FLAGS.fovZoom && Math.abs(camera.fov - fovTarget) > 0.05) {
-    camera.fov += (fovTarget - camera.fov) * (1 - Math.exp(-12 * dt));
+  const targetFov = viewFov(fovTarget);
+  if (FLAGS.fovZoom && Math.abs(camera.fov - targetFov) > 0.05) {
+    camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-12 * dt));
     camera.updateProjectionMatrix();
   }
 
@@ -968,7 +1073,7 @@ renderer.compile(scene, camera);
   }
   addEventListener('keydown', e => {
     if (e.code !== 'F10') return;
-    if (desktop.isOpen() || phoneUI.isOpen() || paintOpenFlag) return;   // ADR-31 bug 13
+    if (isDeviceOpen() || resetRoom.open) return;
     e.preventDefault();
     fastPath = !fastPath;
     scene.traverse(o => {
@@ -985,7 +1090,7 @@ renderer.compile(scene, camera);
 // ---- Phase 1: debug instrumentation (F3 overlay · F4 isolation · F5 helpers) ----
 initDebug({
   // ADR-31 bug 13: debug F-keys chỉ sống khi KHÔNG ở trong Windows
-  isUIOpen: () => desktop.isOpen() || phoneUI.isOpen() || paintOpenFlag,
+  isUIOpen: () => isDeviceOpen() || resetRoom.open,
   renderer, scene, sun, lampSpot,
   setContactVisible: v => (window.__contactBlobs || []).forEach(b => { b.visible = v; }),
   audioMute: () => { audio.setFan(false); audio.setHum(false); audio.setWind(false); audio.setAC(false); },
@@ -1013,4 +1118,4 @@ window.__CLOCKROT = () => ({
 });
 // hook verify sleep/wake (đo snap: quaternion trước vs sau handoff)
 window.__SLEEP = { goToSleep, wakeUp, getPose: () => pose, hasAnim: () => !!poseAnim };
-loadPersisted();   // nạp filesystem đã lưu từ IndexedDB (async, merge khi xong)
+document.getElementById('loadmsg').classList.add('hidden');

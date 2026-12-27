@@ -25,7 +25,6 @@ export function createFPSController({ camera, player, collide, EYE, isUIOpen, ge
 
   // ---------------- keyboard: state only, movement only in rAF ----------------
   const keys = {};
-  const keyOrder = [];
   // ═══ TAP BUFFER (root-cause fix #2 — in-game, không cần blur) ═══
   // Khi frame dài hơn cú gõ phím (máy tải nặng: frame 100-300ms, tap 50-80ms)
   // thì keydown+keyup ĐỀU xử lý xong TRƯỚC rAF kế → update() đọc keys[k]=false
@@ -34,18 +33,20 @@ export function createFPSController({ camera, player, collide, EYE, isUIOpen, ge
   const tapped = {};
   const pressSeq = {};          // thứ tự nhấn TOÀN CỤC — không bị keyup xóa
   let seqCounter = 0;
+  function setKey(code, pressed) {
+    if (pressed && !keys[code]) {
+      tapped[code] = true;
+      pressSeq[code] = ++seqCounter;
+    }
+    keys[code] = pressed;
+  }
   addEventListener('keydown', e => {
-    if (isUIOpen()) return;
-    if (!keys[e.code]) { keyOrder.push(e.code); tapped[e.code] = true; pressSeq[e.code] = ++seqCounter; }
-    keys[e.code] = true;
+    if (e.defaultPrevented || isUIOpen() || e.target.closest?.('button,input,select,textarea')) return;
+    setKey(e.code, true);
     if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code))
       e.preventDefault();
   });
-  addEventListener('keyup', e => {
-    keys[e.code] = false;
-    const i = keyOrder.lastIndexOf(e.code);
-    if (i !== -1) keyOrder.splice(i, 1);
-  });
+  addEventListener('keyup', e => setKey(e.code, false));
   // ═══ ROOT-CAUSE FIX: PHANTOM STUCK KEYS ═══
   // Browser KHÔNG đảm bảo giao keyup khi: mất focus giữa chừng, alt-tab,
   // OS/browser shortcut nuốt phím, chuyển tab. Bản trước đã gỡ clear-on-blur
@@ -58,7 +59,10 @@ export function createFPSController({ camera, player, collide, EYE, isUIOpen, ge
   // Fix chuẩn ngành game web: NHẢ TOÀN BỘ tại các biên mà keyup có thể
   // thất lạc (blur / tab ẩn). Sau khi quay lại, phím giữ tiếp sẽ được OS
   // auto-repeat hoặc lần nhấn mới đăng ký lại — giống mọi game web khác.
-  function releaseAll() { for (const k in keys) keys[k] = false; for (const k in tapped) tapped[k] = false; keyOrder.length = 0; }
+  function releaseAll() {
+    for (const k in keys) keys[k] = false;
+    for (const k in tapped) tapped[k] = false;
+  }
   addEventListener('blur', releaseAll);
   document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });
   function clearKeys() { releaseAll(); }
@@ -87,8 +91,6 @@ export function createFPSController({ camera, player, collide, EYE, isUIOpen, ge
     const p = keys[posA] || keys[posB] || tapped[posA] || tapped[posB];
     if (n && p) {
       // last-wins so bằng pressSeq (thứ tự NHẤN toàn cục, keyup không xóa)
-      // — sửa lỗi: tap phím đối nghịch trong frame chậm từng bị keyup xóa
-      // khỏi keyOrder trước khi update() so sánh → phím mới bấm "chết".
       const sq = k => (keys[k] || tapped[k]) ? (pressSeq[k] || 0) : -1;
       const ni = Math.max(sq(negA), sq(negB));
       const pi = Math.max(sq(posA), sq(posB));
@@ -153,7 +155,7 @@ export function createFPSController({ camera, player, collide, EYE, isUIOpen, ge
   }
 
   return {
-    keys, update, addLook, movementKeyHeld, clearKeys, syncFromCam,
+    keys, setKey, update, addLook, movementKeyHeld, clearKeys, syncFromCam,
     debug: () => ({ dx: lastDX, dy: lastDY, wishX: lastWishX, wishZ: lastWishZ }),
   };
 }
