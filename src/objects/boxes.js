@@ -84,6 +84,23 @@ export function createBoxesAndDecorations(scene, ROOM, DESK) {
   makeInteractive(shelf, 'shelf');
   addCollider(-2.3 - 0.65, -2.3 + 0.65, -ROOM.d / 2, -ROOM.d / 2 + 0.45);
   addCollider(-1.65, -1.35, -ROOM.d / 2, -1.75);
+  const binX = DESK.x - 1.09, binZ = DESK.z + 0.32;
+  const binMat = mat(0x5e6866, { side: THREE.DoubleSide });
+  const basket = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.145, 0.31, 24, 1, true), binMat);
+  basket.position.set(binX, 0.16, binZ);
+  basket.castShadow = true;
+  basket.receiveShadow = true;
+  scene.add(basket, cyl(0.149, 0.147, 0.02, binMat, binX, 0.018, binZ));
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.187, 0.01, 6, 24), binMat);
+  rim.rotation.x = Math.PI / 2;
+  rim.position.set(binX, 0.315, binZ);
+  scene.add(rim);
+  for (const [x, y, z, turn] of [[-0.055, 0.14, 0.03, 0.4], [0.07, 0.2, -0.05, -0.8], [0.025, 0.27, 0.06, 1.1]]) {
+    const scrap = new THREE.Mesh(new THREE.IcosahedronGeometry(0.066, 0), mat(0xe7e1d3));
+    scrap.position.set(binX + x, y, binZ + z);
+    scrap.rotation.set(turn, turn * 0.6, 0.5);
+    scene.add(scrap);
+  }
 
   // ---- HỘP ĐỒ CHƠI (TOY BOX) ----
   toybox = new THREE.Group();

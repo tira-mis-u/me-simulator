@@ -15,6 +15,15 @@ export function initialState() {
     ethernet: { plugged: true },
     wifi:     { on: false, ssid: null },   // ADR-27: WLAN adapter của PC (default OFF — causal cũ giữ nguyên)
     window:   { open: false },
+    roomDoor: { open: false },
+    bathroomDoor: { open: false },
+    sittingDoor: { open: false },
+    sittingLight: { on: false },
+    sittingFan: { on: false },
+    sittingCurtains: { closed: false },
+    bathPaper: { carried: false, x: null, z: null, spots: [] },
+    balconyDoor: { open: false },
+    laundryDoor: { open: false },
     ac:       { on: false },        // Mitsubishi AC (own wall circuit)
     fan:      { on: false },        // green ceiling fan
     ledbar:   { on: false },        // LED bar above the bed (ambient)
@@ -723,7 +732,9 @@ export function loadPersisted() {
       // Merge saved into fresh state to avoid stale shape
       const fresh = initialState();
       const mergeable = ['strip','lamp','monitorSwitch','pc','router','ethernet','wifi',
-        'window','ac','fan','ledbar','ledbar2','wardrobe','toybox','phone','time'];
+        'window','roomDoor','bathroomDoor','sittingDoor','sittingLight','sittingFan','sittingCurtains',
+        'bathPaper','balconyDoor','laundryDoor',
+        'ac','fan','ledbar','ledbar2','wardrobe','toybox','phone','time'];
       for (const k of mergeable) {
         if (saved[k] !== undefined) {
           if (typeof saved[k] === 'object' && saved[k] !== null && !Array.isArray(saved[k])) {

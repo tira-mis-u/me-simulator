@@ -41,7 +41,8 @@ export function createFPSController({ camera, player, collide, EYE, isUIOpen, ge
     keys[code] = pressed;
   }
   addEventListener('keydown', e => {
-    if (e.defaultPrevented || isUIOpen() || e.target.closest?.('button,input,select,textarea')) return;
+    if (e.defaultPrevented || isUIOpen() || e.target.closest?.('input,select,textarea')) return;
+    if (e.code === 'Space' && e.target.closest?.('button')) return;
     setKey(e.code, true);
     if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code))
       e.preventDefault();
@@ -127,7 +128,14 @@ export function createFPSController({ camera, player, collide, EYE, isUIOpen, ge
     if (_wish.lengthSq() > 0) {
       const speed = (keys.ShiftLeft || keys.ShiftRight) ? 4.4 : 2.8;
       _wish.normalize().multiplyScalar(speed);       // chéo chuẩn hóa
-      player.pos.addScaledVector(_wish, dt);         // direct — zero smoothing
+      // Keep each step smaller than the player radius so a slow frame cannot skip a closed door.
+      const steps = Math.max(1, Math.ceil(speed * dt / 0.14));
+      for (let i = 0; i < steps; i++) {
+        player.pos.addScaledVector(_wish, dt / steps);
+        collide(player.pos);
+      }
+    } else {
+      collide(player.pos);
     }
     lastWishX = _wish.x; lastWishZ = _wish.z;
     // tap-buffer được tiêu thụ đúng 1 frame rồi xả (phím còn giữ thì keys[] lo)
@@ -140,9 +148,6 @@ export function createFPSController({ camera, player, collide, EYE, isUIOpen, ge
       player.pos.y += player.vy * dt;
       if (player.pos.y <= 0) { player.pos.y = 0; player.vy = 0; player.grounded = true; }
     }
-
-    // collision: position only
-    collide(player.pos);
 
     // camera follows body (rotation đã do event sở hữu)
     camera.position.set(player.pos.x, player.pos.y + EYE, player.pos.z);

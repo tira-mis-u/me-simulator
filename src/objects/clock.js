@@ -9,7 +9,7 @@ export let clockHourShadow, clockMinShadow, clockSecShadow;
 let _lastTickSec = -1;
 
 export function createClock(scene, ROOM) {
-  wallClock.position.set(-ROOM.w / 2 + 0.07, 2.25, 0.9);
+  wallClock.position.set(-ROOM.w / 2 + 0.07, 2.52, 0.9);
   wallClock.rotation.y = Math.PI / 2;
 
   const rim = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.022, 12, 40), mat(0x6d5b45, { roughness: 0.6 }));

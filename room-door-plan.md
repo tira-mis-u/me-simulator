@@ -1,23 +1,30 @@
-# Cửa mở sang phòng bên cạnh
+# Mở rộng tầng 2 từ phòng học
 
-## Mục tiêu
+## Bố cục
 
-Từ phòng học hiện tại, người chơi mở một cánh cửa hữu hình, tự đi qua ngưỡng vào phòng kế bên rồi quay lại. PC, điện thoại và nội thất vẫn thuộc cùng phiên mô phỏng.
+Khi bước từ phòng học ra, rẽ trái. Cửa nhà vệ sinh nằm ngay sau đoạn hành lang dọc phòng học, trên cùng dãy tường với cửa phòng học. Đi tiếp đến cuối hành lang thì vào phòng sofa. Cửa hai cánh ra ban công nằm trong phòng sofa. Cửa phòng giặt nằm ngay bên cạnh, phía ngoài ban công.
 
-## Chuẩn bị
+```mermaid
+flowchart LR
+  Study["Phòng học hiện tại"] --- Hall["Hành lang trong nhà · tầng 2"]
+  Hall --- Bath["Nhà vệ sinh · cùng dãy cửa với phòng học"]
+  Hall --- Sofa["Phòng có sofa · cuối hành lang"]
+  Sofa ---|Cửa ra ban công| Balcony["Ban công ngoài trời"]
+  Balcony --- Garden["Góc cây xanh"]
+  Balcony --- Dry["Khu phơi đồ"]
+  Balcony ---|Cửa sát lối ra| Laundry["Phòng giặt"]
+```
 
-- Chốt phòng đầu tiên ở phía tây. Điểm thử là tường trái tại `x = -3.2`, quanh `z = -0.05`. Đo lối đi trong cảnh thật trước khi dựng khung vì có tranh gần vị trí này và cây ở phía trước. Tạm dựng phòng kế bên rộng khoảng 4 m, sâu 3 m để đo đường đi trước khi bố trí nội thất.
-- Dự kiến lỗ cửa rộng khoảng 1.05 m và cao 2.1 m. Chừa khoảng trống ở cả hai phía cho bán kính người chơi 0.24 m và quỹ đạo cánh cửa. Ưu tiên cho cánh mở về phía phòng mới để dễ bố trí lối đi ở phòng học.
+## Đã dựng
 
-## Thứ tự làm
+- Cửa phòng học mở vào trong, cạnh hai tranh và đồng hồ trên tường.
+- Hành lang rộng 2,55 m. Nhà vệ sinh có hộp cấp giấy nhiều lần. Có thể mang, đặt hoặc trả cuộn đang cầm vào hộp. Sofa và tranh phong cảnh nằm sát bên trái cửa vào, cùng bức tường với cửa. Công tắc nằm giữa cửa và sofa.
+- Sàn tầng trên che ban công, các mặt ngoài vẫn thoáng. Đèn tường tự sáng vào ban đêm. Bồn dài dọc lan can gom các cụm cây thấp và hoa, chừa lối từ cửa hai cánh sang phòng giặt. Khu phơi vẫn có dây phơi, chậu dưới sàn và cục nóng điều hòa.
+- Năm cửa đều mở từ hai phía và lưu trạng thái. Khi tải lại trang, người chơi xuất phát ở vị trí quen thuộc trong phòng học.
 
-1. **Dựng hai phòng liền nhau.** Trong [room.js](src/objects/room.js), chia đoạn tường trái thành hai mép tường và phần trên khung cửa. Dựng riêng phần sàn, tường và trần của phòng mới trong cùng scene, dùng hệ tọa độ chung, chung mặt sàn và một bộ đèn môi trường. Kiểm tra bằng mắt từ hai phía rằng khung khít với tường, ngưỡng phẳng và nội thất hiện tại chừa lối tiếp cận.
-2. **Cho người chơi bước qua đúng lỗ cửa.** Trong [app.js](src/app.js), thay phần kẹp vị trí vào một hình chữ nhật trong `collide()` bằng collider theo đoạn tường thực tế của cả hai phòng. Giữ cơ chế đẩy khỏi hộp va chạm hiện có. Dùng vùng bước hợp lệ của hai phòng làm lớp chặn rơi ra ngoài nhà, với vị trí hợp lệ cuối cùng để cứu người chơi khi lọt biên. Kiểm tra đi chéo vào mép khung, nhảy sát tường, chạy qua ngưỡng và quay lại bằng cùng bộ điều khiển.
-3. **Lắp cánh và bản lề.** Dùng một group xoay quanh mép bản lề, tách collider cánh khỏi collider tường. Đăng ký cánh vào danh sách vật thể động trước bước đóng băng ma trận trong `app.js`. Thêm trạng thái mở/đóng trong [state.js](src/core/state.js). Cửa chặn lối cho tới khi đủ mở và không bắt đầu đóng nếu người chơi đang chiếm ngưỡng. Kiểm tra spam đóng/mở, đứng giữa cửa và đi qua khi animation vừa kết thúc.
-4. **Nối tương tác với điều khiển sẵn có.** Đăng ký cửa qua [helpers.js](src/objects/helpers.js) và xử lý qua `handleClick`. Cho phép bấm hoặc chạm để mở. Chặn tương tác xuyên cánh/tường giữa hai phòng tại đường raycast của lối mới. Kiểm tra rằng tay nắm phía bên kia dùng được, còn đồ vật khuất sau cửa đóng không nhận thao tác.
-5. **Kiểm tra trạng thái khi đi và quay lại.** Bản đầu giữ điểm xuất phát hiện tại khi tải trang, khôi phục trạng thái cửa đã lưu bằng giá trị mặc định tương thích save cũ. Thử rời PC với bản nháp đang mở, bước sang phòng mới, quay lại và mở màn hình. Kiểm tra thêm Reset phòng, ngắt điện PC và reload khi cửa đang mở.
-6. **Chốt nghiệm thu trước khi thêm phòng thứ ba.** Chạy liên tục ít nhất 10 lượt qua lại bằng bàn phím và một lượt bằng cảm ứng. Xác nhận không có điểm kẹt, không xuyên tường, bản nháp PC còn đúng nội dung và số collider không tăng qua mỗi lần mở cửa. So sánh độ mượt với cảnh một phòng trên cùng thiết bị.
+## Nghiệm thu tầng 2
 
-## Quyết định triển khai
-
-Giữ hai phòng trong một scene ở bản đầu để nhìn thấy phòng kế bên khi cửa mở và đi liên tục qua ngưỡng. Cách này giữ hệ thống camera, tương tác và phiên PC hiện có. Khi thêm nhiều phòng và đo thấy chi phí render tăng rõ, có thể nhóm mesh theo phòng để ẩn phần không nhìn thấy. Việc tải cảnh riêng chỉ cần xem xét khi nhóm hiển thị không còn đủ.
+1. Đi từ phòng học ra hành lang, vào nhà vệ sinh và phòng sofa rồi quay lại. Thử mở và đóng cửa từ từng phía, đi vào mép khung và chạy vào cửa đóng khi tốc độ khung hình thấp.
+2. Đi từ hành lang qua phòng sofa ra ban công, thử chạy và nhảy sát lan can, rồi vào phòng giặt qua cửa cạnh lối ra. Kiểm tra ánh sáng ban ngày, ban đêm và cách chạm để mở cửa trên màn hình nhỏ.
+3. Lưu một tệp trên PC, sửa tiếp để có bản nháp, đi qua các khu và quay lại. Tải lại trang để đối chiếu nội dung tệp, bản nháp và trạng thái cửa. Thử Reset để kiểm tra cửa về trạng thái đóng và tệp đã lưu còn nguyên.
+4. Bật đèn LED khi trời tối, kéo rèm qua lại và mang cuộn giấy đi. Ngắm mặt bàn, mặt kệ hoặc sàn rồi nhấn F. Trên màn hình cảm ứng, chạm bề mặt hoặc đưa điểm ngắm giữa màn hình vào đó rồi dùng nút giấy. Tải lại để kiểm tra vị trí và độ cao.

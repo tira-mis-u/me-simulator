@@ -29,6 +29,10 @@ html,body{width:100%;height:100%;overflow:hidden;background:#0b0e14;
 #hud button,#touchMove button{width:44px;height:44px;border-radius:10px;border:1px solid rgba(255,255,255,.15);
   background:rgba(16,21,30,.72);color:#dfe7f1;font-size:16px;cursor:pointer}
 #hud button:hover,#touchMove button:active,#hud button[aria-expanded=true]{background:rgba(40,50,68,.95)}
+body:has(#btnDropPaper:hover) #roomCrosshair{display:block!important}
+@media (pointer:coarse){
+  body:not(:has(.overlay:not(.hidden))):has(#btnDropPaper:not(.hidden)) #roomCrosshair{display:block!important}
+}
 #gearPanel{position:fixed;top:64px;right:12px;z-index:26;background:rgba(14,19,28,.94);
   border:1px solid rgba(255,255,255,.14);border-radius:10px;padding:12px 14px;width:210px;font-size:12.5px}
 #gearPanel label{display:block;margin:8px 0 3px;color:#9fb2c8}

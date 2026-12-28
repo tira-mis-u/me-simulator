@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fsResolve, loadPersisted, saveDocument, saveNewEntries, saveTransfer, store } from '../src/core/state.js';
+import { fsResolve, loadPersisted, persistState, saveDocument, saveNewEntries, saveTransfer, store } from '../src/core/state.js';
 
 const saved = new Map();
 Object.defineProperty(globalThis, 'localStorage', {
@@ -25,6 +25,40 @@ test('reset keeps saved files and persists the reset room', () => {
   assert.equal(store.get().time, 'day');
   assert.equal(store.derived().screen, 'DARK');
   assert.equal(fsResolve(store.get().fs, 'Documents/saved.txt').content, 'Keep this');
+});
+
+test('second-floor props load from old and new saves and reset', () => {
+  const doorIds = ['roomDoor', 'bathroomDoor', 'sittingDoor', 'balconyDoor', 'laundryDoor'];
+  localStorage.setItem('me-sim-state-v1', JSON.stringify({ roomDoor: { open: true } }));
+  loadPersisted();
+  assert.deepEqual(doorIds.map(id => store.get()[id].open), [true, false, false, false, false]);
+  assert.equal(store.get().sittingLight.on, false);
+  assert.equal(store.get().sittingFan.on, false);
+  assert.equal(store.get().sittingCurtains.closed, false);
+  assert.deepEqual(store.get().bathPaper, { carried: false, x: null, z: null, spots: [] });
+
+  store.set(state => {
+    for (const id of doorIds) state[id].open = true;
+    state.sittingLight.on = true;
+    state.sittingFan.on = true;
+    state.sittingCurtains.closed = true;
+    state.bathPaper = { carried: false, x: null, z: null, spots: [[-4.5, 11], [-0.5, -2.1, 0.79]] };
+  });
+  persistState();
+  loadPersisted();
+  assert.ok(doorIds.every(id => store.get()[id].open));
+  assert.equal(store.get().sittingLight.on, true);
+  assert.equal(store.get().sittingFan.on, true);
+  assert.equal(store.get().sittingCurtains.closed, true);
+  assert.deepEqual(store.get().bathPaper, { carried: false, x: null, z: null, spots: [[-4.5, 11], [-0.5, -2.1, 0.79]] });
+
+  store.reset();
+  loadPersisted();
+  assert.ok(doorIds.every(id => !store.get()[id].open));
+  assert.equal(store.get().sittingLight.on, false);
+  assert.equal(store.get().sittingFan.on, false);
+  assert.equal(store.get().sittingCurtains.closed, false);
+  assert.deepEqual(store.get().bathPaper, { carried: false, x: null, z: null, spots: [] });
 });
 
 test('cutting power shuts down a sleeping PC before the strip comes back on', () => {

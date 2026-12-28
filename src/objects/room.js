@@ -1,5 +1,7 @@
 import * as THREE from 'three';
-import { mat, box, cyl, makeInteractive } from './helpers.js';
+import { mat, box, cyl, makeInteractive, addCollider } from './helpers.js';
+import { createHallway } from './hallway.js';
+import { hangArt, pandaPrint, wovenRug } from './room-art.js';
 
 export const ROOM = { w: 6.4, d: 6.0, h: 3.0 };
 
@@ -21,9 +23,15 @@ export function createRoom(scene) {
   scene.add(lines);
 
   const wallM = mat(0xb9c0bd, { roughness: 0.95 });
-  scene.add(box(ROOM.w, ROOM.h, 0.12, wallM, 0, ROOM.h / 2, -ROOM.d / 2, false));   // back
-  scene.add(box(ROOM.w, ROOM.h, 0.12, wallM, 0, ROOM.h / 2, ROOM.d / 2, false));    // front
-  scene.add(box(0.12, ROOM.h, ROOM.d, wallM, -ROOM.w / 2, ROOM.h / 2, 0, false));   // left (solid)
+  const backWall = box(ROOM.w, ROOM.h, 0.12, wallM, 0, ROOM.h / 2, -ROOM.d / 2, false);
+  scene.add(backWall);
+  const frontWall = box(ROOM.w, ROOM.h, 0.12, wallM, 0, ROOM.h / 2, ROOM.d / 2, false);
+  scene.add(frontWall);
+  const hallway = createHallway(scene, ROOM, wallM);
+  hallway.blockers.push(backWall, frontWall);
+  for (const z of [-ROOM.d / 2, ROOM.d / 2]) {
+    addCollider(-ROOM.w / 2, ROOM.w / 2, z - 0.06, z + 0.06);
+  }
 
   const rw = mat(0xb2bab6, { roughness: 0.95 });
   scene.add(box(0.12, ROOM.h, 1.3, rw, ROOM.w / 2, ROOM.h / 2, -2.35, false));
@@ -40,7 +48,7 @@ export function createRoom(scene) {
   // ---- POSTERS ----
   const frameM2 = mat(0x2e2e30, { roughness: 0.5 });
   const poster1 = new THREE.Group();
-  poster1.position.set(-ROOM.w / 2 + 0.08, 1.75, -0.9);
+  poster1.position.set(-ROOM.w / 2 + 0.08, 1.65, 0.72);
   poster1.rotation.y = Math.PI / 2;
   poster1.add(box(0.5, 0.68, 0.03, frameM2));
 
@@ -60,7 +68,7 @@ export function createRoom(scene) {
   scene.add(poster1);
 
   const poster2 = new THREE.Group();
-  poster2.position.set(-ROOM.w / 2 + 0.08, 1.65, 0.05);
+  poster2.position.set(-ROOM.w / 2 + 0.08, 1.65, 1.29);
   poster2.rotation.y = Math.PI / 2;
   poster2.add(box(0.38, 0.5, 0.03, frameM2));
   const artC2 = document.createElement('canvas'); artC2.width = 96; artC2.height = 128;
@@ -75,6 +83,7 @@ export function createRoom(scene) {
   art2.position.z = 0.018;
   poster2.add(art2);
   scene.add(poster2);
+  hangArt(scene, -ROOM.w / 2 + 0.08, 1.65, 1.87, Math.PI / 2, 0.44, 0.51, pandaPrint());
 
   // ---- CONTACT SHADOWS ----
   const aoCanvas = document.createElement('canvas');
@@ -110,9 +119,7 @@ export function createRoom(scene) {
   window.__contactBlobs = contactBlobs;
 
   // ---- RUG ----
-  const rug = new THREE.Mesh(new THREE.CircleGeometry(1.15, 32), mat(0xb03050, { roughness: 1 }));
-  rug.rotation.x = -Math.PI / 2; rug.position.set(0.2, 0.005, -0.4); rug.receiveShadow = true;
-  scene.add(rug);
+  wovenRug(scene);
 
   // ---- LIGHTING ----
   ambient = new THREE.AmbientLight(0xffffff, 0.32);
@@ -130,5 +137,5 @@ export function createRoom(scene) {
   sun.shadow.normalBias = 0.015;
   scene.add(sun);
 
-  return { ROOM, ambient, hemi, sun };
+  return hallway;
 }

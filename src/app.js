@@ -60,7 +60,8 @@ renderer.domElement.tabIndex = -1;
 renderer.domElement.setAttribute('aria-label', 'Căn phòng 3D');
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.05, 30);
+const DEFAULT_FOV = 60;
+const camera = new THREE.PerspectiveCamera(DEFAULT_FOV, innerWidth / innerHeight, 0.05, 30);
 function viewFov(base) {
   const scale = Math.max(1, 1.09 / camera.aspect);
   return THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(base / 2)) * scale));
@@ -74,7 +75,7 @@ addEventListener('resize', () => {
 });
 
 // ---------------- BUILD ROOM & ALL OBJECTS ----------------
-createRoom(scene);
+const hallway = createRoom(scene);
 createFurniture(scene, ROOM);
 createBed(scene, ROOM);
 createLamp(scene, DESK);
@@ -104,6 +105,7 @@ document.body.appendChild(sleepFade);
 const resetRoom = document.getElementById('resetRoom');
 const gearPanel = document.getElementById('gearPanel');
 const btnStand = document.getElementById('btnStand');
+const btnDropPaper = document.getElementById('btnDropPaper');
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const isDeviceOpen = () => desktop.isOpen() || phoneUI.isOpen();
 
@@ -135,6 +137,7 @@ let cursorX = 0, cursorY = 0, cursorDirty = false;
 const btnLook = document.getElementById('btnLook');
 
 const crosshair = document.createElement('div');
+crosshair.id = 'roomCrosshair';
 crosshair.style.cssText = 'position:fixed;left:50%;top:50%;width:6px;height:6px;margin:-3px 0 0 -3px;' +
   'border-radius:50%;background:rgba(255,255,255,.9);box-shadow:0 0 4px rgba(0,0,0,.8);z-index:24;display:none;pointer-events:none';
 document.body.appendChild(crosshair);
@@ -162,6 +165,7 @@ document.addEventListener('mousemove', e => {
 });
 function exitLock() { if (locked) document.exitPointerLock(); }
 let grabbing = null;
+let curtainDrag = null;
 const floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 const planeHit = new THREE.Vector3();
 
@@ -174,6 +178,7 @@ renderer.domElement.addEventListener('pointerdown', e => {
     audio.unlock();
     const res = pick({ clientX: innerWidth / 2, clientY: innerHeight / 2 });
     if (res) handleClick(res.group.userData.id, res);
+    else dropPaper();
     return;
   }
   activePointer = e.pointerId;
@@ -182,6 +187,15 @@ renderer.domElement.addEventListener('pointerdown', e => {
   cursorX = e.clientX; cursorY = e.clientY;
   try { renderer.domElement.setPointerCapture(e.pointerId); } catch (_) {}
   const res = pick(e);
+  if (res?.group.userData.id === 'sittingCurtains' && pose === 'free' && e.button === 0) {
+    const anchor = res.group.position.clone().project(camera);
+    const center = hallway.curtainCenter.clone().project(camera);
+    const span = (center.x - anchor.x) * innerWidth / 2;
+    curtainDrag = { span, offset: 0, start: Math.abs(res.group.scale.x) };
+    clearHover();
+    renderer.domElement.style.cursor = 'grabbing';
+    return;
+  }
   if (res && MOVABLE[res.group.userData.id] && pose === 'free' && e.button === 0) {
     grabbing = {
       id: res.group.userData.id,
@@ -205,6 +219,10 @@ function rayToFloor(e) {
 
 renderer.domElement.addEventListener('pointermove', e => {
   if (activePointer !== null && activePointer !== e.pointerId) return;
+  if (curtainDrag) {
+    curtainDrag.offset = e.clientX - downPos[0];
+    return;
+  }
   if (grabbing) {
     if (!(e.buttons & 1)) { grabbing = null; renderer.domElement.style.cursor = 'default'; return; }
     const p = rayToFloor(e);
@@ -236,6 +254,7 @@ renderer.domElement.addEventListener('pointerleave', clearHover);
 renderer.domElement.addEventListener('lostpointercapture', e => {
   if (activePointer !== e.pointerId) return;
   activePointer = null; dragging = false; downPos = null; grabbing = null;
+  curtainDrag = null;
   lastCursor = renderer.domElement.style.cursor = 'default';
 });
 renderer.domElement.addEventListener('pointerup', e => {
@@ -244,6 +263,16 @@ renderer.domElement.addEventListener('pointerup', e => {
   lastCursor = renderer.domElement.style.cursor = 'default';
   if (e.pointerType !== 'touch') {
     cursorX = e.clientX; cursorY = e.clientY; cursorDirty = true;
+  }
+  if (curtainDrag !== null) {
+    const slide = e.clientX - downPos[0];
+    const direction = Math.sign(curtainDrag.span);
+    curtainDrag = null;
+    downPos = null;
+    audio.unlock();
+    if (Math.abs(slide) > 6) setCurtains(slide * direction > 0);
+    else setCurtains(!store.get().sittingCurtains.closed);
+    return;
   }
   if (grabbing) {
     const wasMoved = grabbing.moved;
@@ -269,10 +298,11 @@ renderer.domElement.addEventListener('pointerup', e => {
   audio.unlock();
   const res = pick(e);
   if (res) handleClick(res.group.userData.id, res);
+  else dropPaper(e.clientX, e.clientY);
 });
 renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
 
-let fovTarget = 50;
+let fovTarget = DEFAULT_FOV;
 camera.fov = viewFov(fovTarget);
 camera.updateProjectionMatrix();
 renderer.domElement.addEventListener('wheel', e => {
@@ -280,7 +310,7 @@ renderer.domElement.addEventListener('wheel', e => {
   const step = e.deltaMode === 1 ? e.deltaY / 3
              : e.deltaMode === 2 ? e.deltaY
              : e.deltaY / 100;
-  fovTarget = THREE.MathUtils.clamp(fovTarget + step * 3, 42, 60);
+  fovTarget = THREE.MathUtils.clamp(fovTarget + step * 3, 42, 72);
 }, { passive: false });
 
 // Collision check
@@ -288,8 +318,11 @@ let collisionHits = 0;
 function collide(p, r = 0.24) {
   if (!FLAGS.collision) return;
   collisionHits = 0;
-  p.x = THREE.MathUtils.clamp(p.x, -ROOM.w / 2 + 0.12 + r, ROOM.w / 2 - 0.12 - r);
-  p.z = THREE.MathUtils.clamp(p.z, -ROOM.d / 2 + 0.12 + r, ROOM.d / 2 - 0.12 - r);
+  const contain = () => {
+    p.x = THREE.MathUtils.clamp(p.x, hallway.minX + 0.12 + r, ROOM.w / 2 - 0.12 - r);
+    p.z = THREE.MathUtils.clamp(p.z, hallway.minZ + 0.12 + r, hallway.maxZ - 0.12 - r);
+  };
+  contain();
   for (let iter = 0; iter < 4; iter++) {
     let corrected = false;
     for (const c of colliders) {
@@ -314,8 +347,7 @@ function collide(p, r = 0.24) {
         }
       }
     }
-    p.x = THREE.MathUtils.clamp(p.x, -ROOM.w / 2 + 0.12 + r, ROOM.w / 2 - 0.12 - r);
-    p.z = THREE.MathUtils.clamp(p.z, -ROOM.d / 2 + 0.12 + r, ROOM.d / 2 - 0.12 - r);
+    contain();
     if (!corrected) break;
   }
 }
@@ -471,6 +503,16 @@ const META = {
   phone:   { name: 'Điện thoại', hint: () => 'click để cầm lên' },
   book:    { name: 'Quyển sách', hint: () => bookOpen ? 'click nửa trái/phải để lật trang · Esc để gấp' : 'click để mở sách' },
   window:  { name: 'Cửa sổ',     hint: s => s.window.open ? 'click để đóng' : 'click để mở' },
+  roomDoor: { name: 'Cửa phòng học', hint: s => s.roomDoor.open ? 'Bấm để đóng cửa' : 'Bấm để mở ra hành lang tầng 2' },
+  bathroomDoor: { name: 'Cửa nhà vệ sinh', hint: s => s.bathroomDoor.open ? 'Bấm để đóng cửa' : 'Bấm để mở cửa' },
+  sittingDoor: { name: 'Cửa phòng sofa', hint: s => s.sittingDoor.open ? 'Bấm để đóng cửa' : 'Bấm để mở cửa' },
+  sittingLightSwitch: { name: 'Công tắc đèn phòng sofa', hint: s => s.sittingLight.on ? 'Bấm để tắt đèn' : 'Bấm để bật đèn' },
+  sittingFan: { name: 'Quạt trần phòng sofa', hint: s => s.sittingFan.on ? 'Bấm để tắt quạt' : 'Bấm để bật quạt' },
+  sittingCurtains: { name: 'Rèm cửa sổ', hint: s => s.sittingCurtains.closed ? 'Kéo ra hai bên hoặc bấm để mở' : 'Kéo về giữa hoặc bấm để khép' },
+  bathPaper: { name: 'Cuộn giấy vệ sinh', hint: s => s.bathPaper.carried ? 'Ngắm mặt bàn, kệ hoặc sàn rồi nhấn F' : 'Bấm để cầm lên' },
+  paperDispenser: { name: 'Hộp giấy vệ sinh', hint: s => s.bathPaper.carried ? 'Bấm để trả cuộn giấy vào hộp' : 'Bấm để lấy một cuộn giấy' },
+  balconyDoor: { name: 'Cửa ra ban công', hint: s => s.balconyDoor.open ? 'Bấm để đóng cửa' : 'Bấm để ra ban công' },
+  laundryDoor: { name: 'Cửa phòng giặt', hint: s => s.laundryDoor.open ? 'Bấm để đóng cửa' : 'Bấm để mở cửa' },
   chair:   { name: 'Ghế',        hint: () => pose === 'sitting' ? 'đang ngồi · Esc để đứng dậy' : 'click để ngồi · giữ + kéo để di chuyển ghế' },
   plant:   { name: 'Chậu cây',   hint: () => 'giữ + kéo để di chuyển chậu cây' },
   bed:     { name: 'Giường',     hint: () => pose === 'sleeping' ? 'đang ngủ · Esc để dậy' : 'click để lên giường đi ngủ' },
@@ -511,13 +553,18 @@ function setEmissive(group, on) {
   });
 }
 function pick(e) {
+  camera.updateMatrixWorld();
   ptr.x = (e.clientX / innerWidth) * 2 - 1;
   ptr.y = -(e.clientY / innerHeight) * 2 + 1;
   ray.setFromCamera(ptr, camera);
   const hits = ray.intersectObjects(interactives, true);
+  if (!hits.length) return null;
+  const wallHit = ray.intersectObjects(hallway.blockers, false)[0];
   for (const h of hits) {
+    if (wallHit && h.distance > wallHit.distance) break;
     let o = h.object;
     while (o && !o.userData.id) o = o.parent;
+    if (o === hallway.bathPaper && !o.visible) continue;
     if (o) return { group: o, point: h.point };
   }
   return null;
@@ -564,9 +611,85 @@ function updateHover(t) {
 
 // ---------------- CLICK ACTIONS ----------------
 let bootTimer = null, shutTimer = null;
+function setCurtains(closed) {
+  if (closed === store.get().sittingCurtains.closed) return;
+  audio.click();
+  store.set(s => { s.sittingCurtains.closed = closed; });
+}
+
+function paperSpots(paper) {
+  if (Number.isFinite(paper.x) && Number.isFinite(paper.z)) return [...paper.spots, [paper.x, paper.z]];
+  return paper.spots;
+}
+
+function dropPaper(clientX = innerWidth / 2, clientY = innerHeight / 2) {
+  if (!store.get().bathPaper.carried || isDeviceOpen() || resetRoom.open) return;
+  camera.updateMatrixWorld();
+  ptr.set(clientX / innerWidth * 2 - 1, 1 - clientY / innerHeight * 2);
+  ray.setFromCamera(ptr, camera);
+  const hit = ray.intersectObject(scene, true).find(({ object, face }) => {
+    if (!object.isMesh || !face) return false;
+    for (let parent = object; parent; parent = parent.parent) {
+      if (!parent.visible || parent === hallway.bathPaper) return false;
+    }
+    const material = Array.isArray(object.material) ? object.material[face.materialIndex] : object.material;
+    return material.visible && (material.depthWrite || hallway.blockers.includes(object));
+  });
+  const normal = hit?.face.normal.clone().applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld));
+  if (!hit || hit.distance > 3 || normal.y < 0.85) {
+    toast('Ngắm vào mặt bàn, mặt kệ hoặc sàn ở gần để đặt giấy.');
+    return;
+  }
+  const { x, y, z } = hit.point;
+  store.set(s => {
+    s.bathPaper = { carried: false, x: null, z: null, spots: [...paperSpots(s.bathPaper), [x, z, y]] };
+  });
+  toast('Đã đặt cuộn giấy xuống.');
+}
+btnDropPaper.onclick = () => dropPaper();
+
 function handleClick(id, res) {
   const s = store.get(), d = store.derived();
+  const door = hallway.doors.find(door => door.id === id);
+  if (door) {
+    if (hallway.doors.some(part => part.id === id && !part.canMove(player.pos, 0.24))) {
+      toast(`Lùi khỏi cánh cửa để ${s[id].open ? 'đóng' : 'mở'}.`);
+      return;
+    }
+    audio.click();
+    store.set(st => { st[id].open = !st[id].open; });
+    return;
+  }
   switch (id) {
+    case 'sittingCurtains':
+      setCurtains(!s.sittingCurtains.closed);
+      break;
+    case 'paperDispenser': {
+      if (camera.position.distanceTo(res.point) >= 1.85) { toast('Lại gần hộp giấy.'); break; }
+      const returning = s.bathPaper.carried;
+      store.set(st => { st.bathPaper.carried = !returning; });
+      toast(returning ? 'Đã trả cuộn giấy vào hộp.' : 'Đã lấy giấy. Ngắm bề mặt rồi nhấn F để đặt.');
+      break;
+    }
+    case 'bathPaper':
+      if (res.group === hallway.bathPaper) dropPaper();
+      else if (s.bathPaper.carried) toast('Đặt hoặc trả cuộn đang cầm trước.');
+      else if (camera.position.distanceTo(res.point) < 1.85) {
+        const index = res.group.userData.paperIndex;
+        store.set(st => {
+          st.bathPaper = { carried: true, x: null, z: null, spots: paperSpots(st.bathPaper).filter((_, i) => i !== index) };
+        });
+        toast('Đang cầm cuộn giấy.');
+      } else toast('Lại gần cuộn giấy để cầm lên.');
+      break;
+    case 'sittingLightSwitch':
+      audio.switchClick();
+      store.set(st => { st.sittingLight.on = !st.sittingLight.on; });
+      break;
+    case 'sittingFan':
+      audio.switchClick();
+      store.set(st => { st.sittingFan.on = !st.sittingFan.on; });
+      break;
     case 'strip':
       audio.switchClick();
       store.set(st => { st.strip.on = !st.strip.on; });
@@ -699,6 +822,13 @@ function handleClick(id, res) {
 }
 
 addEventListener('keydown', e => {
+  if (e.code === 'KeyF' && !e.defaultPrevented && !e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey
+    && !e.target.closest?.('input,textarea,select,[contenteditable]')) {
+    const aimAtCursor = !locked && (cursorX !== 0 || cursorY !== 0)
+      && document.elementFromPoint(cursorX, cursorY) === renderer.domElement;
+    if (aimAtCursor) dropPaper(cursorX, cursorY);
+    else dropPaper();
+  }
   if (e.key !== 'Escape') return;
   if (e.defaultPrevented) return;
   if (resetRoom.open || locked) return;
@@ -798,12 +928,35 @@ function syncVisuals() {
   rebuildEthernet(s.ethernet.plugged, pc);
   winTargetZ = s.window.open ? 0.8 : 0;
   const night = s.time === 'night';
+  hallway.syncLights(s.sittingLight.on, night);
+  btnDropPaper.classList.toggle('hidden', !s.bathPaper.carried);
+  hallway.bathPaper.visible = s.bathPaper.carried;
+  const spots = paperSpots(s.bathPaper);
+  const drops = hallway.paperDrops;
+  while (drops.children.length > spots.length) {
+    const roll = drops.children.at(-1);
+    drops.remove(roll);
+    interactives.splice(interactives.indexOf(roll), 1);
+  }
+  for (const [i, [x, z, y = 0]] of spots.entries()) {
+    let roll = drops.children[i];
+    if (!roll) {
+      roll = makeInteractive(hallway.bathPaper.clone(), 'bathPaper');
+      roll.userData.paperIndex = i;
+      drops.add(roll);
+    }
+    roll.visible = true;
+    roll.position.set(x, y + 0.081, z);
+    roll.rotation.y = 0;
+    roll.updateMatrix();
+    roll.updateMatrixWorld(true);
+  }
   win.sky.material.color.setHex(night ? 0x0b1330 : 0x9fd0f0);
   sun.intensity = night ? 0.06 : 1.6;
   sun.color.setHex(night ? 0x4a5d8a : 0xfff2dd);
   ambient.intensity = night ? 0.14 : 0.55;
   hemi.intensity = night ? 0.22 : 0.42;   // fill thay ceilLight ma
-  scene.background = new THREE.Color(night ? 0x05070d : 0x18202b);
+  scene.background = new THREE.Color(night ? 0x05070d : 0x9fd0f0);
   const timeButton = document.getElementById('btnTime');
   timeButton.textContent = night ? '☀️' : '🌙';
   timeButton.title = night ? 'Chuyển sang ban ngày' : 'Chuyển sang ban đêm';
@@ -845,6 +998,7 @@ dirtyShadows(4);
 {
   const dynamicRoots = new Set([
     chair, toybox, plant, book, ethPlug, ethGroup, win.pane, acFlap,
+    ...hallway.doors.map(door => door.leaf), hallway.fanRotor, ...hallway.curtainPanels, hallway.bathPaper,
     fanRotor, fanBlades, wdDoorL, wdDoorR, tbLid, lampHead,
     clockHourHand, clockMinHand, clockSecHand,   // kim đồng hồ PHẢI động
     clockHourShadow, clockMinShadow, clockSecShadow,   // bóng kim cũng xoay
@@ -901,6 +1055,8 @@ document.getElementById('btnReset').onclick = () => {
 };
 resetRoom.addEventListener('close', () => {
   if (resetRoom.returnValue !== 'reset') return;
+  closeGear();
+  renderer.domElement.focus({ preventScroll: true });
   audio.click();
   clearTimeout(bootTimer); clearTimeout(shutTimer);
   clearTimeout(sleepTimer);
@@ -911,7 +1067,7 @@ resetRoom.addEventListener('close', () => {
   player.pos.copy(spawn); player.vy = 0; player.grounded = true;
   cam.yaw = spawnYaw; cam.pitch = spawnPitch;
   ctrl.syncFromCam();
-  fovTarget = 50; camera.fov = viewFov(fovTarget); camera.updateProjectionMatrix();
+  fovTarget = DEFAULT_FOV; camera.fov = viewFov(fovTarget); camera.updateProjectionMatrix();
   chair.position.set(0, 0, -1.45); CHAIR_POS.copy(chair.position);
   toybox.position.set(-0.95, 0, 2.5); refreshToyboxCol();
   plant.position.copy(plantStart);
@@ -958,11 +1114,34 @@ function tick(rafT) {
   // ★ SPEC PIPELINE (controller.js): mouse→rotation→keys→move→collide→cam pos
   _prevPos.copy(player.pos);
   ctrl.update(dt); _physSteps++;
+  for (const door of hallway.doors) {
+    if (door.update(dt, s[door.id].open, player.pos, 0.24)) {
+      door.leaf.updateMatrixWorld();
+      cursorDirty = true;
+      dirtyShadows(1);
+    }
+  }
   _moveDelta = Math.hypot(player.pos.x - _prevPos.x, player.pos.z - _prevPos.z);
   imeWarnFrame(dt);   // IME heuristic (UI-only, O(1), không đụng controller)
 
   // pose camera only runs when NOT in free mode
   if (pose !== 'free' || poseAnim) updatePoseCamera(dt);
+  if (s.bathPaper.carried) {
+    hallway.bathPaper.position.set(0.35, -0.33, -0.72).applyQuaternion(camera.quaternion).add(camera.position);
+    hallway.bathPaper.rotation.y = camera.rotation.y;
+    hallway.bathPaper.updateMatrixWorld();
+  }
+  const curtainWidth = curtainDrag && Math.abs(curtainDrag.span) > 6
+    ? THREE.MathUtils.clamp(curtainDrag.start + 1.5 * curtainDrag.offset / curtainDrag.span, 1, 2.5)
+    : (s.sittingCurtains.closed ? 2.5 : 1);
+  for (const panel of hallway.curtainPanels) {
+    const width = Math.abs(panel.scale.x);
+    const next = THREE.MathUtils.lerp(width, curtainWidth, Math.min(1, dt * 13));
+    if (width === curtainWidth) continue;
+    panel.scale.x = Math.sign(panel.scale.x) * (Math.abs(next - curtainWidth) < 0.003 ? curtainWidth : next);
+    panel.updateMatrixWorld();
+    cursorDirty = true;
+  }
   ph.player = performance.now() - m0; m0 = performance.now();
 
   updateHover(t);
@@ -987,6 +1166,7 @@ function tick(rafT) {
 
     ceilFanSpeed += (fanTargetSpeed - ceilFanSpeed) * Math.min(1, dt * 1.5);
     fanRotor.rotation.y += ceilFanSpeed * dt;
+    if (s.sittingFan.on) hallway.fanRotor.rotation.y += 9 * dt;
 
     wdDoorL.rotation.y += (-wdTargetAngle - wdDoorL.rotation.y) * Math.min(1, dt * 5);
     wdDoorR.rotation.y += (wdTargetAngle - wdDoorR.rotation.y) * Math.min(1, dt * 5);
@@ -1107,7 +1287,11 @@ initIMEWarn({
 window.__SUN = sun; window.__R = renderer;
 window.__LAMP = lampSpot; window.__SCENE = scene;
 window.__ZERO_LIGHTS = [ledLight, ledLight2, screenLight, lampSpot];
-window.__CAM = camera; window.__SETYAW = y => { cam.yaw = y; };
+window.__CAM = camera; window.__SETYAW = (yaw, pitch = cam.pitch) => {
+  cam.yaw = yaw;
+  cam.pitch = pitch;
+  ctrl.syncFromCam();
+};
 window.__DBG_POS = player.pos; window.__DBG_YAW = () => cam.yaw;
 window.__KEYS_REF = keys;   // audit hook (read-only)
 // ADR-31 bug 15: cửa để shell nhả phím 3D khi vào Windows (focus đổi chủ)
